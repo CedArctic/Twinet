@@ -273,6 +273,9 @@ __twinet_emit ready '' ''
 func (s *Server) executeSession(ctx context.Context, ch ssh.Channel, sess Session, device string, cmd []string, tty bool, rows, cols int, interactive bool) (int, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if sess.ActorKind != "" || sess.Component != "" {
+		ctx = terminal.WithActor(ctx, terminal.Actor{Kind: sess.ActorKind, Component: sess.Component})
+	}
 	stdin := scopedInput{ctx: ctx, channel: ch}
 	c, recording := ch.(*recordedChannel)
 	if !recording {

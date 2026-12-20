@@ -9,13 +9,35 @@ import (
 )
 
 type executionKey struct{}
+type actorKey struct{}
 
 const ExecutionEnv = "TWINET_STREAM_ID"
 
 var executionID = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
+// Actor carries optional caller-supplied metadata recorded in twinetd's exec
+// log. It is metadata only; twinetd trusts only the client certificate.
+type Actor struct {
+	Kind      string
+	Component string
+}
+
 func WithExecutionID(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, executionKey{}, id)
+}
+
+func WithActor(ctx context.Context, actor Actor) context.Context {
+	return context.WithValue(ctx, actorKey{}, actor)
+}
+
+func ActorFromContext(ctx context.Context) Actor {
+	if ctx == nil {
+		return Actor{}
+	}
+	if actor, ok := ctx.Value(actorKey{}).(Actor); ok {
+		return actor
+	}
+	return Actor{}
 }
 func ExecutionID(ctx context.Context) (string, error) {
 	if id, ok := ctx.Value(executionKey{}).(string); ok && executionID.MatchString(id) {

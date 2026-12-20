@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
 	"strconv"
+	"time"
 
 	"github.com/HongyuHe/twinet/internal/deploy"
 	rt "github.com/HongyuHe/twinet/internal/runtime"
@@ -132,8 +134,30 @@ func (s *Server) handleAttach(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx, cancel := context.WithCancel(r.Context())
-	ctx = terminal.WithExecutionID(ctx, q.Get("execution"))
+	executionID, idErr := terminal.ExecutionID(terminal.WithExecutionID(ctx, q.Get("execution")))
+	if idErr != nil {
+		executionID = q.Get("execution")
+		slog.Error("exec log execution id generation failed", "container", container, "err", idErr)
+	}
+	ctx = terminal.WithExecutionID(ctx, executionID)
 	defer cancel()
+
+	startedAt := time.Now()
+	exitCode := 0
+	var execErr string
+	s.logExecStart(execLogStartEvent{
+		Op:          "attach",
+		Caller:      execCallerOf(r),
+		ActorKind:   q.Get("actor_kind"),
+		Component:   q.Get("component"),
+		Lab:         c.Labels[deploy.LabelLab],
+		Container:   container,
+		Argv:        cmd,
+		ExecutionID: executionID,
+	})
+	defer func() {
+		s.logExecEnd(executionID, exitCode, time.Since(startedAt), execErr)
+	}()
 	input := io.Reader(buf.Reader)
 	if frames == "1" || frames == "2" {
 		control := terminal.New(uint32(rows), uint32(cols))
@@ -169,7 +193,9 @@ func (s *Server) handleAttach(w http.ResponseWriter, r *http.Request) {
 		if streamErr != nil {
 			fmt.Fprintf(stderr, "twinet: %v\r\n", streamErr)
 			code = 1
+			execErr = streamErr.Error()
 		}
+		exitCode = code
 		status(code)
 		return
 	}
@@ -180,11 +206,15 @@ func (s *Server) handleAttach(w http.ResponseWriter, r *http.Request) {
 	}
 	stdin, err := proc.StdinPipe()
 	if err != nil {
+		exitCode = 1
+		execErr = err.Error()
 		return
 	}
 	proc.Stdout, proc.Stderr = stdout, stderr
 	if err := proc.Start(); err != nil {
 		fmt.Fprintf(stderr, "twinet: %v\r\n", err)
+		exitCode = 1
+		execErr = err.Error()
 		status(1)
 		return
 	}
@@ -210,6 +240,7 @@ func (s *Server) handleAttach(w http.ResponseWriter, r *http.Request) {
 			code = 1
 		}
 	}
+	exitCode = code
 	status(code)
 }
 

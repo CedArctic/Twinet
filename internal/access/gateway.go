@@ -45,10 +45,11 @@ import (
 
 // Session is one student's connection, after authentication.
 type Session struct {
-	Group                                            string
-	AS                                               int
-	Device                                           string
-	Actor, AuthMethod, KeyFingerprint, RemoteAddress string
+	Group                                     string
+	AS                                        int
+	Device                                    string
+	Actor, ActorKind, Component               string
+	AuthMethod, KeyFingerprint, RemoteAddress string
 }
 
 // Execer runs a command inside a device, wherever it lives in the cluster.
