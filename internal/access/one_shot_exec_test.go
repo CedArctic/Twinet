@@ -6,9 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -294,14 +292,39 @@ func TestOneShotExecArgvUnsplitAndRecordingMetadata(t *testing.T) {
 	}
 }
 
-func TestOneShotExecArgvHashWithAngleBracketsMatchesCompactJSON(t *testing.T) {
+// The vectors come from the Python one-liner in workspace-interfaces.md
+// ("The argv hash"), so the course server and the gateway agree byte for byte.
+func TestArgvSHA256MatchesPythonVectors(t *testing.T) {
+	for _, tc := range []struct {
+		argv []string
+		want string
+	}{
+		{[]string{"vtysh", "-c", "show ip bgp"}, "098d06b38d4b7d4d18940b1dd5c6d4cdc54202f3d0f3b0e7532d9850a7ab7819"},
+		{[]string{"grep", "café", "/etc/hosts"}, "42b94da742cc62d20ac553ec2c440b9f7d2811263f02e5d807585b6940ed463b"},
+		{[]string{"echo", "a\u2028b", "\x7f"}, "169083251aebad3b6550fcaea128a56d108641f0d5b02c1dd2725dd14e5c6d64"},
+		{[]string{"sh", "-c", "echo a && echo b > /dev/null"}, "98712f0a71348e83096868c39f345ab5b74ee729bc26c3b0be0624811d874be3"},
+	} {
+		got, err := argvSHA256(tc.argv)
+		if err != nil || got != tc.want {
+			t.Errorf("argvSHA256(%q) = %s, %v; want %s", tc.argv, got, err, tc.want)
+		}
+	}
+	// Splitting an argument differently must change the hash.
+	ab, _ := argvSHA256([]string{"a b"})
+	aB, _ := argvSHA256([]string{"a", "b"})
+	if ab == aB {
+		t.Fatal(`["a b"] and ["a", "b"] hash the same`)
+	}
+	if _, err := argvSHA256([]string{"a\x00b"}); err == nil {
+		t.Fatal("expected an error for an argument containing NUL")
+	}
+}
+
+func TestOneShotExecArgvWithShellCharactersRunsUnchanged(t *testing.T) {
 	argv := []string{"sh", "-c", "echo a && echo b > /dev/null"}
-	// Match Python json.dumps(argv, separators=(',', ':')) — no HTML escaping.
-	raw := `["sh","-c","echo a && echo b > /dev/null"]`
-	sum := sha256.Sum256([]byte(raw))
 	claims := baseClaims(time.Now().UTC(), "jti-html", "exec", "MSP", "")
 	claims.Kind = "harness"
-	claims.ArgvSHA256 = hex.EncodeToString(sum[:])
+	claims.ArgvSHA256 = "98712f0a71348e83096868c39f345ab5b74ee729bc26c3b0be0624811d874be3"
 	claims.CodexThreadID = "t1"
 	claims.CodexItemID = "i1"
 

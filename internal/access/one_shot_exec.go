@@ -1,7 +1,6 @@
 package access
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -59,16 +58,20 @@ type oneShotExitEvent struct {
 // argvSHA256 computes the lowercase hex SHA-256 of the compact JSON-encoded
 // argv array without HTML escaping so Go and Python agree for commands
 // containing <, >, or &.
+// argvSHA256 hashes each argument's bytes followed by one NUL byte
+// (workspace-interfaces.md, "The argv hash"). Arguments can't contain NUL, so
+// the encoding is unambiguous, and unlike JSON it doesn't depend on the
+// encoder: Go's and Python's json disagree on non-ASCII text, DEL and U+2028.
 func argvSHA256(argv []string) (string, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(argv); err != nil {
-		return "", err
+	h := sha256.New()
+	for _, a := range argv {
+		if strings.IndexByte(a, 0) >= 0 {
+			return "", errors.New("argument contains a NUL byte")
+		}
+		_, _ = h.Write([]byte(a))
+		_, _ = h.Write([]byte{0})
 	}
-	raw := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:]), nil
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // validateNonPublicListen verifies that the one-shot exec listener binds to a
