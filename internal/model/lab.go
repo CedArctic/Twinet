@@ -1240,9 +1240,19 @@ type Collection struct {
 	UploadInterval    string `yaml:"upload_interval,omitempty" json:"upload_interval,omitempty"`
 }
 
+// WebSocket configures the optional WebSocket terminal front end on the gateway.
+type WebSocket struct {
+	Enabled     bool   `yaml:"enabled" json:"enabled"`
+	Listen      string `yaml:"listen,omitempty" json:"listen,omitempty"`
+	Origin      string `yaml:"origin,omitempty" json:"origin,omitempty"`
+	JWKSFile    string `yaml:"jwks_file,omitempty" json:"jwks_file,omitempty"`
+	GracePeriod string `yaml:"grace_period,omitempty" json:"grace_period,omitempty"`
+}
+
 // Access configures student access to the lab.
 type Access struct {
 	Collection  *Collection    `yaml:"collection,omitempty" json:"collection,omitempty"`
+	WebSocket   *WebSocket     `yaml:"websocket,omitempty" json:"websocket,omitempty"`
 	Mode        string         `yaml:"mode,omitempty" json:"mode,omitempty" jsonschema:"enum=gateway,enum=none"`
 	Listen      string         `yaml:"listen,omitempty" json:"listen,omitempty"`
 	LegacyPorts *LegacyPorts   `yaml:"legacy_ports,omitempty" json:"legacy_ports,omitempty"`

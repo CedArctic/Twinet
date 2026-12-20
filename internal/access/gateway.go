@@ -28,6 +28,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -49,7 +50,10 @@ type Session struct {
 	AS                                               int
 	Device                                           string
 	Actor, AuthMethod, KeyFingerprint, RemoteAddress string
+	CourseSession, ActorKind, TicketID, KeyID        string
 }
+
+var _ Channel = (ssh.Channel)(nil)
 
 // Execer runs a command inside a device, wherever it lives in the cluster.
 type Execer interface {
@@ -94,15 +98,32 @@ type Config struct {
 	CaptureInput      bool
 	ShellEvents       bool
 	ApplicationEvents bool
+
+	// WebSocket front-end settings. When WSListen is non-empty, Serve also
+	// exposes /term using ticket verification and the configured Origin.
+	WSListen    string
+	WSOrigin    string
+	JWKSPath    string
+	GracePeriod time.Duration
+	Tickets     *TicketVerifier
 }
 
-// Server is the SSH gateway.
+const defaultGracePeriod = 10 * time.Minute
+
+// Server is the SSH and WebSocket gateway.
 type Server struct {
 	cfg    Config
 	cfgSSH *ssh.ServerConfig
 
+	tickets      *TicketVerifier
+	helloTimeout time.Duration
+
 	mu       sync.Mutex
 	sessions int
+
+	wsMu     sync.Mutex
+	wsShells map[string]*wsShell
+	wsServer *http.Server
 
 	listeners   []net.Listener
 	connections sync.WaitGroup
@@ -125,8 +146,32 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
+	if cfg.GracePeriod <= 0 {
+		cfg.GracePeriod = defaultGracePeriod
+	}
+	tickets := cfg.Tickets
+	if tickets == nil && cfg.JWKSPath != "" {
+		var err error
+		tickets, err = NewTicketVerifier(cfg.JWKSPath, cfg.Logger)
+		if err != nil {
+			return nil, fmt.Errorf("load JWKS %s: %w", cfg.JWKSPath, err)
+		}
+	}
+	if cfg.WSListen != "" {
+		if cfg.WSOrigin == "" {
+			return nil, fmt.Errorf("the WebSocket gateway needs an allowed origin")
+		}
+		if tickets == nil {
+			return nil, fmt.Errorf("the WebSocket gateway needs a JWKS file or ticket verifier")
+		}
+	}
 
-	s := &Server{cfg: cfg}
+	s := &Server{
+		cfg:          cfg,
+		tickets:      tickets,
+		helloTimeout: defaultHelloTimeout,
+		wsShells:     map[string]*wsShell{},
+	}
 	s.cfgSSH = &ssh.ServerConfig{
 		PasswordCallback:  s.authPassword,
 		PublicKeyCallback: s.authPublicKey,
@@ -227,8 +272,39 @@ func (s *Server) Serve(ctx context.Context) error {
 		}
 	}
 
+	var wsErrCh chan error
+	if s.cfg.WSListen != "" {
+		wsLn, err := net.Listen("tcp", s.cfg.WSListen)
+		if err != nil {
+			for _, l := range s.listeners {
+				_ = l.Close()
+			}
+			return fmt.Errorf("listen WebSocket on %s: %w", s.cfg.WSListen, err)
+		}
+		s.listeners = append(s.listeners, wsLn)
+		s.wsServer = &http.Server{
+			Handler:           s.WSHandler(),
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+		wsErrCh = make(chan error, 1)
+		go func() {
+			err := s.wsServer.Serve(wsLn)
+			if err != nil && err != http.ErrServerClosed {
+				wsErrCh <- err
+			}
+			close(wsErrCh)
+		}()
+		s.cfg.Logger.Info("gateway WebSocket listening", "addr", s.cfg.WSListen, "origin", s.cfg.WSOrigin)
+	}
+
 	go func() {
 		<-ctx.Done()
+		s.closeWSShells("gateway shutdown")
+		if s.wsServer != nil {
+			shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = s.wsServer.Shutdown(shutCtx)
+			cancel()
+		}
 		for _, l := range s.listeners {
 			_ = l.Close()
 		}
@@ -236,6 +312,11 @@ func (s *Server) Serve(ctx context.Context) error {
 
 	s.accept(ctx, ln)
 	s.connections.Wait()
+	if wsErrCh != nil {
+		if err := <-wsErrCh; err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -401,7 +482,7 @@ func (s *Server) handleSession(ctx context.Context, ch ssh.Channel, reqs <-chan 
 }
 
 // run resolves which device the student asked for and execs into it.
-func (s *Server) run(ctx context.Context, ch ssh.Channel, sess Session, cmd []string, tty bool, rows, cols int) int {
+func (s *Server) run(ctx context.Context, ch Channel, sess Session, cmd []string, tty bool, rows, cols int) int {
 	device := s.defaultDevice(sess.AS)
 	if device == "" {
 		fmt.Fprintf(ch, "AS %d has no devices you can reach.\r\n", sess.AS)
@@ -501,7 +582,7 @@ func (s *Server) defaultDevice(asn int) string {
 }
 
 // chooseDevice presents the session's own devices and reads a choice.
-func (s *Server) chooseDevice(ch ssh.Channel, sess Session) (string, error) {
+func (s *Server) chooseDevice(ch Channel, sess Session) (string, error) {
 	devs := s.devices(sess.AS)
 	fmt.Fprintf(ch, "\r\nTwinet: AS %d (%s)\r\n\r\n", sess.AS, sess.Group)
 	for i, d := range devs {

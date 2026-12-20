@@ -68,7 +68,7 @@ func (s *sessionChannel) ReadContext(ctx context.Context, p []byte) (int, error)
 
 type scopedInput struct {
 	ctx     context.Context
-	channel ssh.Channel
+	channel Channel
 }
 
 func (s scopedInput) Read(p []byte) (int, error) {

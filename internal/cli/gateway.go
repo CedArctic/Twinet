@@ -73,6 +73,7 @@ func newGatewayEndpointsCmd(opts *Options) *cobra.Command {
 func newGatewayRunCmd(opts *Options) *cobra.Command {
 	var record, recordInput, shellEvents bool
 	var recordDir, collectorURL, collectionTokenFile string
+	var wsListen, wsOrigin, jwksFile, gracePeriodRaw string
 	var (
 		listen     string
 		rosterPath string
@@ -220,9 +221,57 @@ func newGatewayRunCmd(opts *Options) *cobra.Command {
 				defer func() { _ = store.Close() }()
 			}
 
+			wsPolicy := model.WebSocket{}
+			if top.Lab.Access.WebSocket != nil {
+				wsPolicy = *top.Lab.Access.WebSocket
+			}
+			if cmd.Flags().Changed("ws-listen") {
+				wsPolicy.Listen = wsListen
+				wsPolicy.Enabled = wsListen != ""
+			}
+			if wsOrigin != "" {
+				wsPolicy.Origin = wsOrigin
+			}
+			if jwksFile != "" {
+				wsPolicy.JWKSFile = jwksFile
+			}
+			if gracePeriodRaw != "" {
+				wsPolicy.GracePeriod = gracePeriodRaw
+			}
+			var gracePeriod time.Duration
+			var verifier *access.TicketVerifier
+			activeWSListen := ""
+			if wsPolicy.Enabled {
+				activeWSListen = wsPolicy.Listen
+				if activeWSListen == "" {
+					activeWSListen = "127.0.0.1:8080"
+				}
+				if wsPolicy.Origin == "" {
+					return fmt.Errorf("websocket gateway requires an allowed origin (--ws-origin or access.websocket.origin)")
+				}
+				if wsPolicy.JWKSFile == "" {
+					return fmt.Errorf("websocket gateway requires a JWKS file (--jwks-file or access.websocket.jwks_file)")
+				}
+				jwksPath := wsPolicy.JWKSFile
+				if !filepath.IsAbs(jwksPath) {
+					jwksPath = filepath.Join(top.Lab.Dir, jwksPath)
+				}
+				if wsPolicy.GracePeriod != "" {
+					gracePeriod, err = time.ParseDuration(wsPolicy.GracePeriod)
+					if err != nil || gracePeriod <= 0 {
+						return fmt.Errorf("invalid websocket grace period %q", wsPolicy.GracePeriod)
+					}
+				}
+				verifier, err = access.NewTicketVerifier(jwksPath, nil)
+				if err != nil {
+					return fmt.Errorf("load JWKS %s: %w", jwksPath, err)
+				}
+			}
+
 			srv, err := access.New(access.Config{
 				Topology: top, Roster: roster, Exec: ex, HostKey: key,
 				Listen: listen, LegacyBase: legacyBase, Collection: store, CaptureInput: input, ShellEvents: shell, ApplicationEvents: applications,
+				WSListen: activeWSListen, WSOrigin: wsPolicy.Origin, GracePeriod: gracePeriod, Tickets: verifier,
 			})
 			if err != nil {
 				return err
@@ -236,8 +285,30 @@ func newGatewayRunCmd(opts *Options) *cobra.Command {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 
+			if verifier != nil {
+				hup := make(chan os.Signal, 1)
+				signal.Notify(hup, syscall.SIGHUP)
+				defer signal.Stop(hup)
+				go func() {
+					for {
+						select {
+						case <-ctx.Done():
+							return
+						case <-hup:
+							if err := verifier.Reload(); err != nil {
+								fmt.Fprintf(cmd.ErrOrStderr(), "twinet: JWKS reload failed: %v\n", err)
+							}
+						}
+					}
+				}()
+			}
+
 			fmt.Fprintf(cmd.OutOrStdout(),
 				"gateway for %s on %s, %d group(s) enrolled\n", top.Name, listen, len(roster.Groups))
+			if activeWSListen != "" {
+				fmt.Fprintf(cmd.OutOrStdout(),
+					"websocket /term on %s (origin %s)\n", activeWSListen, wsPolicy.Origin)
+			}
 			if legacyBase > 0 {
 				fmt.Fprintf(cmd.OutOrStdout(),
 					"legacy per-AS ports from %d; the port implies the AS but does not authorise it\n", legacyBase)
@@ -262,6 +333,10 @@ func newGatewayRunCmd(opts *Options) *cobra.Command {
 	cmd.Flags().StringVar(&rosterPath, "roster", "", "path to the roster")
 	cmd.Flags().StringVar(&hostKey, "host-key", "", "path to the gateway's host key")
 	cmd.Flags().IntVar(&legacyBase, "legacy-base", 0, "also listen on base+ASN per student AS")
+	cmd.Flags().StringVar(&wsListen, "ws-listen", "", "address to serve WebSocket /term on (empty disables)")
+	cmd.Flags().StringVar(&wsOrigin, "ws-origin", "", "exact allowed Origin for WebSocket /term")
+	cmd.Flags().StringVar(&jwksFile, "jwks-file", "", "path to Ed25519 JWKS file for ticket verification (reloaded on SIGHUP)")
+	cmd.Flags().StringVar(&gracePeriodRaw, "grace-period", "", "how long detached WebSocket shells stay alive (default 10m)")
 	return cmd
 }
 

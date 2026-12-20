@@ -16,8 +16,14 @@ import (
 
 	"github.com/HongyuHe/twinet/internal/collection"
 	"github.com/HongyuHe/twinet/internal/terminal"
-	"golang.org/x/crypto/ssh"
 )
+
+// Channel is the minimal bidirectional stream needed by the recorder,
+// OSC 777 filter, and executeSession. ssh.Channel satisfies it directly.
+type Channel interface {
+	io.ReadWriteCloser
+	Stderr() io.ReadWriter
+}
 
 // recordedChannel records before forwarding. A storage error closes the
 // channel and cancels execution instead of continuing an unrecorded session.
@@ -28,14 +34,14 @@ type recordedChannel struct {
 	fragments         map[string]*applicationFragment
 	parentCommand     string
 	applicationEvents bool
-	ssh.Channel
+	Channel
 	recording    *collection.Recording
 	captureInput bool
 	cancel       context.CancelFunc
 	out, errOut  *recordedOutput
 }
 
-func wrapChannel(ch ssh.Channel, r *collection.Recording, input bool, cancel context.CancelFunc) *recordedChannel {
+func wrapChannel(ch Channel, r *collection.Recording, input bool, cancel context.CancelFunc) *recordedChannel {
 	c := &recordedChannel{Channel: ch, recording: r, captureInput: input, cancel: cancel}
 	c.out = &recordedOutput{channel: c, writer: ch, kind: "output"}
 	c.errOut = &recordedOutput{channel: c, writer: ch.Stderr(), kind: "stderr"}
@@ -270,7 +276,7 @@ __twinet_emit ready '' ''
 	return []string{"/bin/sh", "-c", command}
 }
 
-func (s *Server) executeSession(ctx context.Context, ch ssh.Channel, sess Session, device string, cmd []string, tty bool, rows, cols int, interactive bool) (int, error) {
+func (s *Server) executeSession(ctx context.Context, ch Channel, sess Session, device string, cmd []string, tty bool, rows, cols int, interactive bool) (int, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stdin := scopedInput{ctx: ctx, channel: ch}
@@ -326,12 +332,31 @@ func (s *Server) executeSession(ctx context.Context, ch ssh.Channel, sess Sessio
 	return code, runErr
 }
 
-func (s *Server) startRecording(ch ssh.Channel, sess Session, tty bool, rows, cols int, cancel context.CancelFunc) (ssh.Channel, *collection.Recording, error) {
+func (s *Server) startRecording(ch Channel, sess Session, tty bool, rows, cols int, cancel context.CancelFunc) (Channel, *collection.Recording, error) {
 	if s.cfg.Collection == nil {
 		return ch, nil, nil
 	}
 	host, _ := os.Hostname()
-	m := collection.Metadata{Lab: s.cfg.Topology.Name, Group: sess.Group, AS: sess.AS, Actor: sess.Actor, AuthMethod: sess.AuthMethod, KeyFingerprint: sess.KeyFingerprint, RemoteAddress: sess.RemoteAddress, Gateway: host, CaptureInput: s.cfg.CaptureInput, ShellEvents: s.cfg.ShellEvents, ApplicationEvents: s.cfg.ApplicationEvents, TTY: tty, Rows: rows, Cols: cols}
+	m := collection.Metadata{
+		Lab:               s.cfg.Topology.Name,
+		Group:             sess.Group,
+		AS:                sess.AS,
+		Actor:             sess.Actor,
+		AuthMethod:        sess.AuthMethod,
+		KeyFingerprint:    sess.KeyFingerprint,
+		KeyID:             sess.KeyID,
+		CourseSession:     sess.CourseSession,
+		ActorKind:         sess.ActorKind,
+		TicketID:          sess.TicketID,
+		RemoteAddress:     sess.RemoteAddress,
+		Gateway:           host,
+		CaptureInput:      s.cfg.CaptureInput,
+		ShellEvents:       s.cfg.ShellEvents,
+		ApplicationEvents: s.cfg.ApplicationEvents,
+		TTY:               tty,
+		Rows:              rows,
+		Cols:              cols,
+	}
 	r, err := s.cfg.Collection.Start(m)
 	if err != nil {
 		return ch, nil, fmt.Errorf("cannot start collection: %w", err)

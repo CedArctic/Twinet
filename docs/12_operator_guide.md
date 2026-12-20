@@ -363,6 +363,59 @@ separate file, for distribution. Neither file belongs in version control, and
 [`.gitignore`](../.gitignore) excludes both. `roster list` shows who is
 enrolled, not what their password is.
 
+### WebSocket terminal endpoint (`/term`)
+
+The gateway can also serve a ticket-authenticated WebSocket endpoint for browser
+terminals alongside SSH. It requires collection to be enabled: if a recording
+cannot start, `/term` refuses the shell with close code `4011`.
+
+Configure it in the lab manifest under `access.websocket`:
+
+```yaml
+access:
+  mode: gateway
+  listen: "127.0.0.1:2022"
+  websocket:
+    enabled: true
+    listen: "127.0.0.1:8080"
+    origin: "https://workspace.example.edu"
+    jwks_file: .twinet/tickets.jwks.json
+    grace_period: 10m
+```
+
+Or pass flags to `twinet gateway run`:
+
+```sh
+twinet -m examples/cos461 gateway run --record \
+  --ws-listen 127.0.0.1:8080 \
+  --ws-origin https://workspace.example.edu \
+  --jwks-file /etc/twinet/tickets.jwks.json \
+  --grace-period 10m
+```
+
+- **Authentication:** `hello` must arrive as the first text frame within 5 s
+  carrying a single-use EdDSA JWT ticket signed by a key in the JWKS file
+  (`OKP`/`Ed25519`). Tickets are never placed in URLs or logs. Send `SIGHUP` to
+  reload the JWKS file atomically; on reload error the previous key set stays
+  active.
+- **Origin and subprotocol:** `Origin` must match `origin` exactly (otherwise
+  HTTP 403 before upgrade), and `Sec-WebSocket-Protocol` must offer
+  `twinet.term.v1`. Incoming frames are limited to 64 KiB (close `1009`).
+- **Frames and control messages:** binary frames carry terminal bytes; JSON text
+  frames carry `hello`, `resize` (rows/cols 1–500), and `ping` from client to
+  gateway, and `ready`, `pong`, `notice` (`output_lost`), and `exit` (followed
+  by close `1000`) from gateway to client.
+- **Grace period:** when a viewer drops, the shell and recording stay alive for
+  `grace_period` (default 10 m) with a 1 MiB output buffer from shell history.
+  An `op=reattach` ticket for the same `sub` and `shell_id` resumes from the
+  client's `received` byte offset (or triggers a redraw when `received` is 0).
+  A newer connection takes over and closes the older one with `4009`. When the
+  grace period expires, the shell ends with reason `grace_expired`.
+- **Close codes:** `1000` normal exit, `1009` oversized frame, `4001` ticket
+  rejected, `4003` device not allowed, `4008` missing/late/invalid `hello`,
+  `4009` taken over, `4010` recording size cap reached, `4011` recording
+  unavailable, `4013` shell gone or grace period expired.
+
 ## 8. Grade
 
 Check the rubric first, then grade:

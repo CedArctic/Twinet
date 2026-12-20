@@ -35,8 +35,12 @@ type Metadata struct {
 	Group             string     `json:"group"`
 	AS                int        `json:"as"`
 	Actor             string     `json:"actor"`
+	ActorKind         string     `json:"actor_kind,omitempty"`
+	CourseSession     string     `json:"course_session,omitempty"`
+	TicketID          string     `json:"ticket_id,omitempty"`
 	AuthMethod        string     `json:"auth_method"`
 	KeyFingerprint    string     `json:"key_fingerprint,omitempty"`
+	KeyID             string     `json:"kid,omitempty"`
 	RemoteAddress     string     `json:"remote_address,omitempty"`
 	Gateway           string     `json:"gateway"`
 	Started           time.Time  `json:"started"`

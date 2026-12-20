@@ -75,6 +75,14 @@ Restart the gateway after changing its roster. A key without an actor name keeps
 the group name and its fingerprint. The authentication password and bearer token
 are never placed in recording metadata.
 
+For WebSocket (`/term`) sessions, `auth_method` is `ticket`, `actor` is the
+ticket's pseudonymous `sub`, `group` is its `team`, and `session.json` also
+records `course_session`, `actor_kind`, `ticket_id` (`jti`), and `kid` (the
+signing key ID). Each viewer attach and disconnect records `viewer_attach` (with
+`jti` and `course_session`), `viewer_detach`, `resume`, and (on expiry)
+`grace_expired` events. Raw tickets are never written to metadata, events, or
+logs.
+
 ## Browse local recordings
 
 Create a private token file and run the browser against the gateway's directory:
