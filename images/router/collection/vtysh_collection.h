@@ -31,6 +31,7 @@ static void collection_send(struct json_object *o)
 	unsigned long message = ++collection_message;
 	if (len > 32768) {
 		fprintf(stderr, "twinet: command report exceeds 32768 bytes\n");
+		fflush(stderr);
 		_exit(125);
 	}
 	for (size_t i = 0; i < count; i++) {
@@ -47,8 +48,18 @@ static void collection_send(struct json_object *o)
 		frame[n++] = '\007';
 		ssize_t written;
 		do { written = write(collection_fd, frame, n); } while (written < 0 && errno == EINTR);
-		if (written != (ssize_t)n)
+		if (written != (ssize_t)n) {
+			int err = written < 0 ? errno : 0;
+			if (written < 0)
+				fprintf(stderr, "twinet: failed to write command report to fd %d: %s\n",
+					collection_fd, strerror(err));
+			else
+				fprintf(stderr, "twinet: short write for command report on fd %d (%zd of %zu bytes)\n",
+					collection_fd, written, n);
+			fprintf(stderr, "twinet: unset TWINET_COLLECTION_FD to run vtysh without command reports\n");
+			fflush(stderr);
 			_exit(125);
+		}
 	}
 	json_object_put(o);
 }
@@ -87,15 +98,18 @@ static void collection_init(void)
 	initialized = true;
 	const char *nonce = getenv("TWINET_COLLECTION_NONCE");
 	const char *fd = getenv("TWINET_COLLECTION_FD");
-	if (!nonce || strlen(nonce) != 32 || strspn(nonce, "0123456789abcdef") != 32 || !fd || strcmp(fd, "9"))
+	if (!nonce || strlen(nonce) != 32 || strspn(nonce, "0123456789abcdef") != 32 || !fd || strcmp(fd, "73"))
 		return;
 	unsigned char random[16];
-	if (getrandom(random, sizeof(random), 0) != sizeof(random))
+	if (getrandom(random, sizeof(random), 0) != sizeof(random)) {
+		fprintf(stderr, "twinet: failed to generate session id: %s\n", strerror(errno));
+		fflush(stderr);
 		_exit(125);
+	}
 	for (size_t i = 0; i < sizeof(random); i++)
 		snprintf(collection_process + 2 * i, 3, "%02x", random[i]);
 	memcpy(collection_nonce, nonce, 33);
-	collection_fd = 9;
+	collection_fd = 73;
 	atexit(collection_shutdown);
 	struct json_object *o = collection_event("application_start");
 	collection_string(o, "coverage", "interactive-and-command-arguments");

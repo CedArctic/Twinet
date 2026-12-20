@@ -13,7 +13,9 @@ RUN apk add --no-cache \
 
 COPY entrypoint.sh /usr/local/bin/twinet-bird-entrypoint
 COPY twinet_motd /etc/twinet/motd
-RUN chmod 0755 /usr/local/bin/twinet-bird-entrypoint
+COPY twinet.sh /etc/bash/twinet.sh
+RUN chmod 0644 /etc/bash/twinet.sh \
+    && chmod 0755 /usr/local/bin/twinet-bird-entrypoint
 
 LABEL org.opencontainers.image.title="twinet-bird" \
       org.opencontainers.image.description="BIRD 2 router for the Twinet teaching platform" \
