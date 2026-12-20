@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -387,18 +388,55 @@ func (s *Server) RecoverExecutions(root string) error {
 		}); err != nil {
 			return err
 		}
-		for id, device := range active {
+		ids := make([]string, 0, len(active))
+		for id := range active {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		var failures []collection.CleanupFailure
+		for _, id := range ids {
+			device := active[id]
 			command, err := terminal.CleanupCommand(id)
 			if err != nil {
-				return err
+				failures = append(failures, collection.CleanupFailure{
+					ExecutionID: id,
+					Device:      device,
+					Error:       err.Error(),
+				})
+				if s.cfg.Logger != nil {
+					s.cfg.Logger.Warn("failed to clean interrupted recording execution",
+						"session", m.ID, "execution_id", id, "device", device, "err", err)
+				}
+				continue
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			code, err := s.cfg.Exec.Shell(ctx, device, command, strings.NewReader(""), io.Discard, io.Discard, false, 0, 0)
 			cancel()
 			if err != nil || code != 0 {
-				return fmt.Errorf("cleaning interrupted session %s on %s: exit %d: %v", m.ID, device, code, err)
+				msg := fmt.Sprintf("exit %d", code)
+				if err != nil {
+					msg = fmt.Sprintf("exit %d: %v", code, err)
+				}
+				failures = append(failures, collection.CleanupFailure{
+					ExecutionID: id,
+					Device:      device,
+					Error:       msg,
+				})
+				if s.cfg.Logger != nil {
+					s.cfg.Logger.Warn("failed to clean interrupted recording execution",
+						"session", m.ID, "execution_id", id, "device", device, "exit", code, "err", err)
+				}
+				continue
 			}
-			s.cfg.Logger.Info("cleaned interrupted recording execution", "session", m.ID, "device", device)
+			if s.cfg.Logger != nil {
+				s.cfg.Logger.Info("cleaned interrupted recording execution", "session", m.ID, "device", device)
+			}
+		}
+		if len(failures) > 0 {
+			m.CleanupFailures = failures
+			if err := collection.WriteMetadata(root, m.ID, m); err != nil {
+				return err
+			}
 		}
 		if err := os.WriteFile(ack, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
 			return err
