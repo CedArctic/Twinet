@@ -24,10 +24,12 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"runtime"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/HongyuHe/twinet/internal/authz"
@@ -41,6 +43,7 @@ import (
 	"github.com/HongyuHe/twinet/internal/render"
 	rt "github.com/HongyuHe/twinet/internal/runtime"
 	"github.com/HongyuHe/twinet/internal/state"
+	"github.com/HongyuHe/twinet/internal/terminal"
 )
 
 // Version is stamped at build time.
@@ -95,6 +98,10 @@ type Config struct {
 	GCInterval time.Duration
 	// EventCapacity bounds in-memory and persisted node event history.
 	EventCapacity int
+	// ExecLogPath is the JSONL file where twinetd appends start/end entries
+	// for every /v1/exec, /v1/exec/batch item, and /v1/attach call. Empty
+	// disables file logging (Main defaults to DefaultExecLogPath).
+	ExecLogPath string
 	// WorkLimits optionally overrides host-sized node-wide backpressure.
 	// Non-positive fields retain limiter.DefaultConfig.
 	WorkLimits limiter.Config
@@ -108,6 +115,10 @@ type Config struct {
 func Main(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("twinetd", flag.ContinueOnError)
 	defaultLimits := limiter.DefaultConfig()
+	defaultExecLog := os.Getenv("TWINET_EXEC_LOG")
+	if defaultExecLog == "" {
+		defaultExecLog = DefaultExecLogPath
+	}
 	var (
 		node        = fs.String("node", hostShortName(), "this node's name, as used in the manifest")
 		listen      = fs.String("listen", ":7200", "address to serve the agent API on")
@@ -138,6 +149,8 @@ func Main(ctx context.Context, args []string) error {
 			"how often to scan safely collectible abandoned objects")
 		eventCapacity = fs.Int("event-capacity", defaultEventCapacity,
 			"maximum structured events retained locally")
+		execLogPath = fs.String("exec-log", defaultExecLog,
+			"path to the JSONL exec and attach audit log (reopened on SIGHUP)")
 		applyLimit = fs.Int("limit-apply", 0,
 			"node-wide apply concurrency (0 selects the runtime default)")
 		lifecycleLimit = fs.Int("limit-lifecycle", 0,
@@ -218,7 +231,7 @@ func Main(ctx context.Context, args []string) error {
 		UnderlayIP:       *uip, UnderlayDev: *udev, StateDir: *sdir, Insecure: *insec,
 		TLSCert: *cert, TLSKey: *key, ClientCA: *cacert, GCGrace: *gcGrace,
 		PeerTLSCert: *peerCert, PeerTLSKey: *peerKey, LegacyPeerCertUntil: peerMigrationUntil,
-		GCInterval: *gcInterval, EventCapacity: *eventCapacity,
+		GCInterval: *gcInterval, EventCapacity: *eventCapacity, ExecLogPath: *execLogPath,
 		WorkLimits: limiter.Config{
 			Apply: *applyLimit, Lifecycle: *lifecycleLimit,
 			ContainerCreate: *containerCreateLimit, ContainerStart: *containerStartLimit,
@@ -231,6 +244,7 @@ func Main(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	defer func() { _ = s.closeExecLog() }()
 	return s.Serve(ctx)
 }
 
@@ -258,6 +272,7 @@ type Server struct {
 	metrics *agentMetrics
 	eventMu sync.Mutex
 	events  *eventRing
+	execLog *execLog
 
 	// hostNetns is the agent's own network namespace, resolved once. A device
 	// container never shares it, so it is the reference a namespace proof uses
@@ -492,9 +507,17 @@ func New(cfg Config) (*Server, error) {
 	}
 	srv.rt = &observedRuntime{runtime: engine, metrics: srv.metrics, limiter: srv.workLimiter()}
 	srv.initCoordination()
+	if cfg.ExecLogPath != "" {
+		log, err := openExecLog(cfg.ExecLogPath)
+		if err != nil {
+			return nil, fmt.Errorf("exec log: %w", err)
+		}
+		srv.execLog = log
+	}
 	if cfg.StateDir != "" {
 		st, err := state.Open(cfg.StateDir)
 		if err != nil {
+			_ = srv.closeExecLog()
 			return nil, fmt.Errorf("state directory: %w", err)
 		}
 		srv.store = st
@@ -875,6 +898,27 @@ func (s *Server) release(lab string) {
 func (s *Server) Serve(ctx context.Context) error {
 	if err := s.tuneKernel(); err != nil {
 		slog.Warn("kernel tuning incomplete", "err", err)
+	}
+	if s.execLog != nil {
+		sighupCtx, sighupCancel := context.WithCancel(ctx)
+		defer sighupCancel()
+		sighup := make(chan os.Signal, 1)
+		signal.Notify(sighup, syscall.SIGHUP)
+		defer signal.Stop(sighup)
+		go func() {
+			for {
+				select {
+				case <-sighupCtx.Done():
+					return
+				case <-sighup:
+					if err := s.execLog.Reopen(); err != nil {
+						slog.Error("exec log reopen failed", "path", s.execLog.path, "err", err)
+					} else {
+						slog.Info("exec log reopened", "path", s.execLog.path)
+					}
+				}
+			}
+		}()
 	}
 
 	mux := http.NewServeMux()
@@ -2410,6 +2454,11 @@ type ExecRequest struct {
 	// and a command that would have been answered by a program that is not the
 	// image's comes back as a failure of the machinery rather than as evidence.
 	Grading bool `json:"grading,omitempty"`
+	// ActorKind and Component are optional caller-supplied metadata recorded
+	// in twinetd's exec log (e.g. "system" and "observer"). twinetd trusts
+	// only the client certificate; these labels never grant authority.
+	ActorKind string `json:"actor_kind,omitempty"`
+	Component string `json:"component,omitempty"`
 }
 
 // ExecResponse carries the result.
@@ -2889,6 +2938,21 @@ func (s *Server) executeExecRequest(r *http.Request, req ExecRequest) (ExecRespo
 			fmt.Errorf("this diagnostic session is scoped to lab %q; %s belongs to %q",
 				diagLab, req.Container, c.Labels[deploy.LabelLab])
 	}
+	executionID, idErr := terminal.ExecutionID(context.Background())
+	if idErr != nil {
+		slog.Error("exec log execution id generation failed", "container", req.Container, "err", idErr)
+	}
+	startedAt := time.Now()
+	s.logExecStart(execLogStartEvent{
+		Op:          "exec",
+		Caller:      execCallerOf(r),
+		ActorKind:   req.ActorKind,
+		Component:   req.Component,
+		Lab:         c.Labels[deploy.LabelLab],
+		Container:   req.Container,
+		Argv:        req.Cmd,
+		ExecutionID: executionID,
+	})
 	// Nothing a container says can be believed until the programs saying it
 	// are the ones its image ships.
 	var res rt.ExecResult
@@ -2903,6 +2967,7 @@ func (s *Server) executeExecRequest(r *http.Request, req ExecRequest) (ExecRespo
 		return execErr
 	})
 	if err != nil {
+		s.logExecEnd(executionID, -1, time.Since(startedAt), err.Error())
 		if req.Grading {
 			s.metricRegistry().observeGrading(metricResult(err))
 			s.recordEvent(c.Labels[deploy.LabelLab], "", "grading", s.requestCorrelation(r),
@@ -2910,6 +2975,7 @@ func (s *Server) executeExecRequest(r *http.Request, req ExecRequest) (ExecRespo
 		}
 		return ExecResponse{}, http.StatusInternalServerError, err
 	}
+	s.logExecEnd(executionID, res.ExitCode, time.Since(startedAt), "")
 	if req.Grading {
 		result := "success"
 		if res.ExitCode != 0 {

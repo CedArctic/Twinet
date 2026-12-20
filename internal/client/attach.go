@@ -68,6 +68,13 @@ func (n *Node) AttachStreams(ctx context.Context, container string, cmd []string
 		return 1, err
 	}
 	q.Set("execution", executionID)
+	actor := terminal.ActorFromContext(ctx)
+	if kind := strings.TrimSpace(actor.Kind); kind != "" {
+		q.Set("actor_kind", kind)
+	}
+	if component := strings.TrimSpace(actor.Component); component != "" {
+		q.Set("component", component)
+	}
 	// Ask for the exit status. Without it this function returned 0 whatever
 	// the command did.
 	q.Set("status", "1")
