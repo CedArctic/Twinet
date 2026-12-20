@@ -141,6 +141,9 @@ type Server struct {
 
 	listeners   []net.Listener
 	connections sync.WaitGroup
+	// acceptors counts the legacy-port accept loops. Serve waits for them to
+	// return before waiting on connections, so no Add races with that Wait.
+	acceptors sync.WaitGroup
 }
 
 // New builds a gateway.
@@ -309,7 +312,8 @@ func (s *Server) Serve(ctx context.Context) error {
 				continue
 			}
 			s.listeners = append(s.listeners, l)
-			go s.accept(ctx, l)
+			s.acceptors.Add(1)
+			go func() { defer s.acceptors.Done(); s.accept(ctx, l) }()
 		}
 	}
 
@@ -389,6 +393,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	}()
 
 	s.accept(ctx, ln)
+	s.acceptors.Wait()
 	s.connections.Wait()
 	if wsErrCh != nil {
 		if err := <-wsErrCh; err != nil {
