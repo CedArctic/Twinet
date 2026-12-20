@@ -24,6 +24,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -125,6 +126,11 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
+	for name, g := range cfg.Roster.Groups {
+		if g != nil && isLegacyPasswordHash(g.PasswordHash) {
+			cfg.Logger.Warn("group has a legacy password hash; reissue passwords", "group", name)
+		}
+	}
 
 	s := &Server{cfg: cfg}
 	s.cfgSSH = &ssh.ServerConfig{
@@ -145,15 +151,18 @@ func (s *Server) authPassword(c ssh.ConnMetadata, pass []byte) (*ssh.Permissions
 	if !ok || g.PasswordHash == "" {
 		// The same error and the same amount of work whether the group exists
 		// or not, so a stranger cannot enumerate the class roster by timing.
-		_ = hashPassword(string(pass), "decoy")
+		dummyPasswordHash(pass)
 		return nil, fmt.Errorf("authentication failed")
 	}
-	want, err := base64.StdEncoding.DecodeString(g.PasswordHash)
+	match, err := verifyPassword(g.PasswordHash, string(pass))
 	if err != nil {
+		if errors.Is(err, errLegacyPasswordHash) && s.cfg.Logger != nil {
+			s.cfg.Logger.Warn("group has a legacy password hash; reissue passwords", "group", c.User())
+		}
+		dummyPasswordHash(pass)
 		return nil, fmt.Errorf("authentication failed")
 	}
-	got := hashPassword(string(pass), g.Salt)
-	if subtle.ConstantTimeCompare(want, got) != 1 {
+	if !match {
 		return nil, fmt.Errorf("authentication failed")
 	}
 	p := permissionsFor(c.User(), g.AS)
@@ -657,14 +666,6 @@ func exitStatus(code int) []byte {
 	return []byte{byte(code >> 24), byte(code >> 16), byte(code >> 8), byte(code)}
 }
 
-// hashPassword derives a verifier from a password and a salt.
-//
-// The password itself is never stored: a roster that leaks must not hand an
-// attacker working credentials for a whole class.
-func hashPassword(pass, salt string) []byte {
-	return argonish([]byte(salt + "\x00" + pass))
-}
-
 // LoadHostKey reads the gateway's identity, creating it once if absent.
 //
 // It is persisted rather than generated per start because a host key that
@@ -725,12 +726,12 @@ func (r *Roster) Save(path string) error {
 
 // SetPassword stores a verifier for a group, never the password.
 func (g *Group) SetPassword(pass string) error {
-	var salt [16]byte
+	var salt [argon2SaltLen]byte
 	if _, err := rand.Read(salt[:]); err != nil {
 		return err
 	}
-	g.Salt = base64.StdEncoding.EncodeToString(salt[:])
-	g.PasswordHash = base64.StdEncoding.EncodeToString(hashPassword(pass, g.Salt))
+	g.Salt = ""
+	g.PasswordHash = hashPassword(pass, salt[:])
 	return nil
 }
 

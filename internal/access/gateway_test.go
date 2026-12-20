@@ -1,10 +1,12 @@
 package access
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"strings"
 	"testing"
@@ -23,20 +25,49 @@ func TestThePasswordItselfIsNeverStored(t *testing.T) {
 	if strings.Contains(g.PasswordHash, pass) || strings.Contains(g.Salt, pass) {
 		t.Fatal("the password appears in the stored record")
 	}
-	raw, err := base64.StdEncoding.DecodeString(g.PasswordHash)
-	if err != nil {
-		t.Fatalf("the stored verifier is not decodable: %v", err)
-	}
-	if strings.Contains(string(raw), pass) {
-		t.Fatal("the password appears in the decoded verifier")
-	}
 
 	// The verifier must actually verify.
-	if got := hashPassword(pass, g.Salt); base64.StdEncoding.EncodeToString(got) != g.PasswordHash {
-		t.Error("the stored verifier does not match the password it was made from")
+	ok, err := verifyPassword(g.PasswordHash, pass)
+	if err != nil || !ok {
+		t.Errorf("the stored verifier does not match the password it was made from: ok=%v err=%v", ok, err)
 	}
-	if got := hashPassword("wrong", g.Salt); base64.StdEncoding.EncodeToString(got) == g.PasswordHash {
-		t.Error("a different password produces the same verifier")
+	ok, err = verifyPassword(g.PasswordHash, "wrong")
+	if err != nil || ok {
+		t.Errorf("a different password matched the stored verifier: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestPasswordUsesArgon2idAndRejectsLegacyHashes(t *testing.T) {
+	g := &Group{AS: 3}
+	if err := g.SetPassword("correct horse battery staple"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(g.PasswordHash, "$argon2id$v=19$") {
+		t.Fatalf("password hash %q is not an Argon2id PHC string", g.PasswordHash)
+	}
+	if g.Salt != "" {
+		t.Errorf("Argon2id hash should embed its salt instead of populating Salt (%q)", g.Salt)
+	}
+
+	legacy := &Group{
+		AS:           3,
+		Salt:         base64.StdEncoding.EncodeToString([]byte("0123456789abcdef")),
+		PasswordHash: base64.StdEncoding.EncodeToString(make([]byte, 32)),
+	}
+	if _, err := verifyPassword(legacy.PasswordHash, "anything"); !errors.Is(err, errLegacyPasswordHash) || !strings.Contains(err.Error(), "reissue") {
+		t.Fatalf("verifyPassword on legacy hash returned %v, want reissue guidance", err)
+	}
+	var logs bytes.Buffer
+	s := &Server{cfg: Config{
+		Topology: twoASTopology(),
+		Roster:   &Roster{Groups: map[string]*Group{"group3": legacy}},
+		Logger:   slog.New(slog.NewTextHandler(&logs, nil)),
+	}}
+	if _, err := s.authPassword(endpointConnMetadata{user: "group3"}, []byte("anything")); err == nil {
+		t.Fatal("legacy hash unexpectedly authenticated")
+	}
+	if !strings.Contains(logs.String(), "reissue") {
+		t.Errorf("authPassword log %q does not tell the operator to reissue passwords", logs.String())
 	}
 }
 
@@ -50,7 +81,12 @@ func TestTwoGroupsWithOnePasswordDifferAnyway(t *testing.T) {
 	if err := b.SetPassword("same"); err != nil {
 		t.Fatal(err)
 	}
-	if a.Salt == b.Salt {
+	aParts := strings.Split(a.PasswordHash, "$")
+	bParts := strings.Split(b.PasswordHash, "$")
+	if len(aParts) != 6 || len(bParts) != 6 {
+		t.Fatalf("unexpected hash formats: %q, %q", a.PasswordHash, b.PasswordHash)
+	}
+	if aParts[4] == bParts[4] {
 		t.Error("two groups were given the same salt")
 	}
 	if a.PasswordHash == b.PasswordHash {
