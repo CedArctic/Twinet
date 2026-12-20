@@ -22,7 +22,9 @@ COPY twinet-rtr /usr/local/bin/twinet-rtr
 COPY twinet-traffic /usr/local/bin/twinet-traffic
 
 COPY entrypoint.sh /usr/local/bin/twinet-entrypoint
-RUN chmod 0755 /usr/local/bin/twinet-entrypoint /usr/local/bin/twinet-rtr /usr/local/bin/twinet-traffic
+COPY twinet.sh /etc/bash/twinet.sh
+RUN chmod 0644 /etc/bash/twinet.sh \
+    && chmod 0755 /usr/local/bin/twinet-entrypoint /usr/local/bin/twinet-rtr /usr/local/bin/twinet-traffic
 
 LABEL org.opencontainers.image.title="twinet-svc" \
       org.opencontainers.image.source="https://github.com/HongyuHe/Twinet"
