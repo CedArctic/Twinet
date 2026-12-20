@@ -5,9 +5,12 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -52,6 +55,81 @@ func TestRecoveredExecutionCleanupIsAcknowledged(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("cleanup repeated after acknowledgement: %d calls", calls)
+	}
+}
+
+func TestRecoveredExecutionCleanupContinuesPastUnreachableDevice(t *testing.T) {
+	dir := t.TempDir()
+	store, err := collection.Open(collection.Options{Dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	topo := twoASTopology()
+	r, err := store.Start(collection.Metadata{Lab: topo.Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	missingID, _ := collection.NewID()
+	r.Select("as3/MISSING", missingID)
+	if err := r.Add("device_start", nil, map[string]any{"execution_id": missingID}); err != nil {
+		t.Fatal(err)
+	}
+	okID, _ := collection.NewID()
+	r.Select("as3/MSP", okID)
+	if err := r.Add("device_start", nil, map[string]any{"execution_id": okID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Close("incomplete", "gateway stopped before session was finalized", -1); err != nil {
+		t.Fatal(err)
+	}
+
+	var logs bytes.Buffer
+	attempted := map[string]int{}
+	server := &Server{cfg: Config{
+		Topology: topo,
+		Logger:   slog.New(slog.NewTextHandler(&logs, nil)),
+		Exec: collectionExec(func(_ context.Context, d string, _ []string, _ io.Reader, _, _ io.Writer, _ bool, _, _ int) (int, error) {
+			attempted[d]++
+			if d == "as3/MISSING" {
+				return 1, errors.New("device unreachable")
+			}
+			return 0, nil
+		}),
+	}}
+
+	if err := server.RecoverExecutions(dir); err != nil {
+		t.Fatalf("RecoverExecutions blocked startup on unreachable device: %v", err)
+	}
+	if attempted["as3/MISSING"] != 1 || attempted["as3/MSP"] != 1 {
+		t.Fatalf("expected both devices attempted once, got %v", attempted)
+	}
+	if _, err := os.Stat(filepath.Join(dir, r.ID(), "executions-cleaned")); err != nil {
+		t.Fatalf("executions-cleaned marker not written: %v", err)
+	}
+	if !strings.Contains(logs.String(), "as3/MISSING") {
+		t.Errorf("log %q does not mention unreachable device", logs.String())
+	}
+	meta, err := collection.ReadMetadata(dir, r.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(meta.CleanupFailures) != 1 {
+		t.Fatalf("got %d cleanup failures in metadata, want 1: %+v", len(meta.CleanupFailures), meta.CleanupFailures)
+	}
+	got := meta.CleanupFailures[0]
+	if got.ExecutionID != missingID || got.Device != "as3/MISSING" || !strings.Contains(got.Error, "device unreachable") {
+		t.Fatalf("unexpected cleanup failure metadata: %+v", got)
+	}
+	if err := collection.Verify(dir, r.ID()); err != nil {
+		t.Fatalf("session verification failed after recovery: %v", err)
+	}
+	// A second run must not retry either device once executions-cleaned exists.
+	if err := server.RecoverExecutions(dir); err != nil {
+		t.Fatal(err)
+	}
+	if attempted["as3/MISSING"] != 1 || attempted["as3/MSP"] != 1 {
+		t.Fatalf("cleanup repeated after acknowledgement: %v", attempted)
 	}
 }
 

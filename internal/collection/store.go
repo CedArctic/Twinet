@@ -27,31 +27,39 @@ const MaxEventBytes = 128 << 10
 
 var validID = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
+// CleanupFailure records a device shell that could not be cleaned during crash recovery.
+type CleanupFailure struct {
+	ExecutionID string `json:"execution_id"`
+	Device      string `json:"device"`
+	Error       string `json:"error"`
+}
+
 // Metadata is the searchable, small summary of one SSH channel.
 type Metadata struct {
-	Schema            int        `json:"schema"`
-	ID                string     `json:"id"`
-	Lab               string     `json:"lab"`
-	Group             string     `json:"group"`
-	AS                int        `json:"as"`
-	Actor             string     `json:"actor"`
-	AuthMethod        string     `json:"auth_method"`
-	KeyFingerprint    string     `json:"key_fingerprint,omitempty"`
-	RemoteAddress     string     `json:"remote_address,omitempty"`
-	Gateway           string     `json:"gateway"`
-	Started           time.Time  `json:"started"`
-	Ended             *time.Time `json:"ended,omitempty"`
-	Status            string     `json:"status"`
-	Reason            string     `json:"reason,omitempty"`
-	CaptureInput      bool       `json:"capture_input"`
-	ShellEvents       bool       `json:"shell_events"`
-	ApplicationEvents bool       `json:"application_events"`
-	TTY               bool       `json:"tty"`
-	Rows              int        `json:"rows"`
-	Cols              int        `json:"cols"`
-	Events            uint64     `json:"events"`
-	Bytes             int64      `json:"bytes"`
-	SHA256            string     `json:"sha256,omitempty"`
+	Schema            int              `json:"schema"`
+	ID                string           `json:"id"`
+	Lab               string           `json:"lab"`
+	Group             string           `json:"group"`
+	AS                int              `json:"as"`
+	Actor             string           `json:"actor"`
+	AuthMethod        string           `json:"auth_method"`
+	KeyFingerprint    string           `json:"key_fingerprint,omitempty"`
+	RemoteAddress     string           `json:"remote_address,omitempty"`
+	Gateway           string           `json:"gateway"`
+	Started           time.Time        `json:"started"`
+	Ended             *time.Time       `json:"ended,omitempty"`
+	Status            string           `json:"status"`
+	Reason            string           `json:"reason,omitempty"`
+	CaptureInput      bool             `json:"capture_input"`
+	ShellEvents       bool             `json:"shell_events"`
+	ApplicationEvents bool             `json:"application_events"`
+	TTY               bool             `json:"tty"`
+	Rows              int              `json:"rows"`
+	Cols              int              `json:"cols"`
+	Events            uint64           `json:"events"`
+	Bytes             int64            `json:"bytes"`
+	SHA256            string           `json:"sha256,omitempty"`
+	CleanupFailures   []CleanupFailure `json:"cleanup_failures,omitempty"`
 }
 
 // Event preserves exact stream bytes as base64 through encoding/json's []byte
@@ -399,6 +407,18 @@ func (s *Store) Close() error {
 		result = errors.Join(result, r.Close("incomplete", "gateway shutdown", -1))
 	}
 	return errors.Join(result, s.lock.Close())
+}
+
+// WriteMetadata atomically updates session.json without touching events.jsonl.
+func WriteMetadata(root, id string, meta Metadata) error {
+	dir, err := sessionDir(root, id)
+	if err != nil {
+		return err
+	}
+	if meta.ID != id || meta.Schema != Schema {
+		return errors.New("invalid session metadata")
+	}
+	return writeMetadata(dir, meta)
 }
 
 func writeMetadata(dir string, meta Metadata) error {
