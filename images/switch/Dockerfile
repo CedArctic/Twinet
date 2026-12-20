@@ -21,7 +21,9 @@ RUN apk add --no-cache \
     && mkdir -p /var/run/openvswitch /var/log/openvswitch /etc/openvswitch /etc/twinet
 
 COPY entrypoint.sh /usr/local/bin/twinet-entrypoint
-RUN chmod 0755 /usr/local/bin/twinet-entrypoint
+COPY twinet.sh /etc/bash/twinet.sh
+RUN chmod 0644 /etc/bash/twinet.sh \
+    && chmod 0755 /usr/local/bin/twinet-entrypoint
 
 LABEL org.opencontainers.image.title="twinet-switch" \
       org.opencontainers.image.source="https://github.com/HongyuHe/Twinet"
