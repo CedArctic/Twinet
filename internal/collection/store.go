@@ -38,6 +38,8 @@ type Metadata struct {
 	ActorKind         string     `json:"actor_kind,omitempty"`
 	CourseSession     string     `json:"course_session,omitempty"`
 	TicketID          string     `json:"ticket_id,omitempty"`
+	CodexThreadID     string     `json:"codex_thread_id,omitempty"`
+	CodexItemID       string     `json:"codex_item_id,omitempty"`
 	AuthMethod        string     `json:"auth_method"`
 	KeyFingerprint    string     `json:"key_fingerprint,omitempty"`
 	KeyID             string     `json:"kid,omitempty"`
