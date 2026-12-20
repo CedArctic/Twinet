@@ -252,6 +252,9 @@ func newGatewayRunCmd(opts *Options) *cobra.Command {
 				if wsPolicy.JWKSFile == "" {
 					return fmt.Errorf("websocket gateway requires a JWKS file (--jwks-file or access.websocket.jwks_file)")
 				}
+				if store == nil {
+					return fmt.Errorf("websocket gateway requires recording (access.collection.enabled or --record): there is no unrecorded mode")
+				}
 				jwksPath := wsPolicy.JWKSFile
 				if !filepath.IsAbs(jwksPath) {
 					jwksPath = filepath.Join(top.Lab.Dir, jwksPath)

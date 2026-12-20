@@ -23,6 +23,10 @@ const (
 	TicketAudience = "twinet-gateway"
 	// TicketClockSkew is the allowed clock skew when validating exp/iat.
 	TicketClockSkew = 5 * time.Second
+	// TicketMaxLifetime caps exp - iat. The course server issues tickets
+	// valid for 60 s; a longer one is refused rather than trusted, so a
+	// mis-issued ticket can't stay usable (or sit in the replay cache) for long.
+	TicketMaxLifetime = 60 * time.Second
 )
 
 // ErrInvalidTicket is the single generic error returned to clients for any
@@ -155,7 +159,7 @@ func parseJWKS(raw []byte) (*keySet, error) {
 // Verify runs ticket checks 1-4 from workspace-interfaces.md in order:
 //  1. signature with the key for kid;
 //  2. alg, iss, and aud;
-//  3. exp (with 5 s clock skew) and required claims;
+//  3. exp (with 5 s clock skew), a lifetime of at most 60 s, and required claims;
 //  4. jti not seen before (kept until exp + skew).
 //
 // Callers perform checks 5 (device resolution within AS), 6 (reattach shell
@@ -228,6 +232,11 @@ func (v *TicketVerifier) Verify(raw string) (*VerifiedTicket, error) {
 	}
 	if !claims.ExpiresAt.After(claims.IssuedAt.Time) {
 		v.logger.Warn("ticket rejected", "reason", "exp not after iat", "kid", kid)
+		return nil, ErrInvalidTicket
+	}
+	if claims.ExpiresAt.Sub(claims.IssuedAt.Time) > TicketMaxLifetime {
+		v.logger.Warn("ticket rejected", "reason", "lifetime exceeds limit", "kid", kid, "jti", claims.ID,
+			"lifetime", claims.ExpiresAt.Sub(claims.IssuedAt.Time).String())
 		return nil, ErrInvalidTicket
 	}
 	if now.After(claims.ExpiresAt.Add(TicketClockSkew)) {

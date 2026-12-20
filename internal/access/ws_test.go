@@ -582,7 +582,7 @@ func TestWSGracePeriodExactResumeOverflowAndExpiry(t *testing.T) {
 		var meta collection.Metadata
 		for time.Now().Before(deadline) {
 			m, err := collection.ReadMetadata(env.dir, ready1.ShellID)
-			if err == nil && m.Status == "incomplete" && m.Reason == "grace_expired" {
+			if err == nil && m.Status == "complete" && m.Reason == "grace_expired" {
 				meta = m
 				break
 			}
@@ -645,4 +645,52 @@ func TestWSRecordingDoesNotFailOnNilExecError(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("expected incomplete recording on exec error")
+}
+
+func TestWSHelloSizeIsClamped(t *testing.T) {
+	type start struct{ rows, cols int }
+	started := make(chan start, 1)
+	exec := collectionExec(func(ctx context.Context, _ string, _ []string, _ io.Reader, _, _ io.Writer, _ bool, rows, cols int) (int, error) {
+		started <- start{rows, cols}
+		<-ctx.Done()
+		return 0, ctx.Err()
+	})
+	env := newWSTestEnv(t, exec, time.Minute, &collection.Options{})
+	conn := env.mustDial(t, testOrigin, WSSubprotocol)
+	defer conn.CloseNow()
+	sendHello(t, conn, env.issuer.signClaims(t, baseClaims(time.Now(), "jti-clamp", "attach", "MSP", "")), 9999, -3, 0)
+	ready := readReady(t, conn)
+	if ready.ShellID == "" {
+		t.Fatal("expected a shell for an out-of-range size")
+	}
+	select {
+	case got := <-started:
+		if got.rows != 500 || got.cols != 1 {
+			t.Fatalf("size not clamped: %dx%d, want 500x1", got.rows, got.cols)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("shell did not start")
+	}
+}
+
+func TestNewRefusesWebSocketWithoutRecording(t *testing.T) {
+	dir := t.TempDir()
+	jwksPath := filepath.Join(dir, "jwks.json")
+	writeJWKS(t, jwksPath, newTestIssuer(t, "k1"))
+	_, key, _ := ed25519.GenerateKey(rand.Reader)
+	signer, _ := ssh.NewSignerFromKey(key)
+	exec := collectionExec(func(context.Context, string, []string, io.Reader, io.Writer, io.Writer, bool, int, int) (int, error) {
+		return 0, nil
+	})
+	_, err := New(Config{
+		Topology: twoASTopology(),
+		Exec:     exec,
+		HostKey:  signer,
+		WSListen: "127.0.0.1:0",
+		WSOrigin: testOrigin,
+		JWKSPath: jwksPath,
+	})
+	if err == nil || !strings.Contains(err.Error(), "recording") {
+		t.Fatalf("expected New to refuse a WebSocket front end without recording, got %v", err)
+	}
 }

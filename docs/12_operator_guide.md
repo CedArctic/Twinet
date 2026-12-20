@@ -395,14 +395,15 @@ twinet -m examples/cos461 gateway run --record \
 
 - **Authentication:** `hello` must arrive as the first text frame within 5 s
   carrying a single-use EdDSA JWT ticket signed by a key in the JWKS file
-  (`OKP`/`Ed25519`). Tickets are never placed in URLs or logs. Send `SIGHUP` to
+  (`OKP`/`Ed25519`). A ticket may live at most 60 s (`exp - iat`); a longer one
+  is refused. Tickets are never placed in URLs or logs. Send `SIGHUP` to
   reload the JWKS file atomically; on reload error the previous key set stays
   active.
 - **Origin and subprotocol:** `Origin` must match `origin` exactly (otherwise
   HTTP 403 before upgrade), and `Sec-WebSocket-Protocol` must offer
   `twinet.term.v1`. Incoming frames are limited to 64 KiB (close `1009`).
 - **Frames and control messages:** binary frames carry terminal bytes; JSON text
-  frames carry `hello`, `resize` (rows/cols 1–500), and `ping` from client to
+  frames carry `hello` (its rows/cols are clamped to 1–500), `resize` (rows/cols 1–500), and `ping` from client to
   gateway, and `ready`, `pong`, `notice` (`output_lost`), and `exit` (followed
   by close `1000`) from gateway to client.
 - **Grace period:** when a viewer drops, the shell and recording stay alive for
@@ -410,9 +411,13 @@ twinet -m examples/cos461 gateway run --record \
   An `op=reattach` ticket for the same `sub` and `shell_id` resumes from the
   client's `received` byte offset (or triggers a redraw when `received` is 0).
   A newer connection takes over and closes the older one with `4009`. When the
-  grace period expires, the shell ends with reason `grace_expired`.
+  grace period expires, the shell ends and its recording is finalized as
+  `complete` with reason `grace_expired`: nothing was lost, so `incomplete`
+  stays reserved for recordings that may miss data.
+- **Recording is required:** the gateway refuses to start the WebSocket front
+  end unless recording (`access.collection`) is on.
 - **Close codes:** `1000` normal exit, `1009` oversized frame, `4001` ticket
-  rejected, `4003` device not allowed, `4008` missing/late/invalid `hello`,
+  rejected, `4003` device not allowed, `4008` missing, late or malformed `hello`,
   `4009` taken over, `4010` recording size cap reached, `4011` recording
   unavailable, `4013` shell gone or grace period expired.
 

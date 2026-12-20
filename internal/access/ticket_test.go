@@ -155,6 +155,24 @@ func TestTicketVerifyRejections(t *testing.T) {
 		}
 	})
 
+	t.Run("lifetime over 60s rejected", func(t *testing.T) {
+		c := baseClaims(now, "jti-long", "attach", "MSP", "")
+		c.ExpiresAt = jwt.NewNumericDate(now.Add(61 * time.Second))
+		if _, err := v.Verify(iss.signClaims(t, c)); !errors.Is(err, ErrInvalidTicket) {
+			t.Fatalf("expected ErrInvalidTicket for a 61 s ticket, got %v", err)
+		}
+		if !strings.Contains(logs.String(), "lifetime exceeds limit") {
+			t.Fatal("missing lifetime reason in log")
+		}
+	})
+
+	t.Run("lifetime of exactly 60s accepted", func(t *testing.T) {
+		c := baseClaims(now, "jti-60", "attach", "MSP", "")
+		if _, err := v.Verify(iss.signClaims(t, c)); err != nil {
+			t.Fatalf("expected a 60 s ticket to pass, got %v", err)
+		}
+	})
+
 	t.Run("wrong alg none", func(t *testing.T) {
 		c := baseClaims(now, "jti-none", "attach", "MSP", "")
 		tok := jwt.NewWithClaims(jwt.SigningMethodNone, c)

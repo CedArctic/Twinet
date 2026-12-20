@@ -164,6 +164,9 @@ func New(cfg Config) (*Server, error) {
 		if tickets == nil {
 			return nil, fmt.Errorf("the WebSocket gateway needs a JWKS file or ticket verifier")
 		}
+		if cfg.Collection == nil {
+			return nil, fmt.Errorf("the WebSocket gateway needs recording on: there is no unrecorded mode")
+		}
 	}
 
 	s := &Server{

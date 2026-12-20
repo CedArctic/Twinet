@@ -193,10 +193,6 @@ func (s *Server) serveWSConn(reqCtx context.Context, conn *websocket.Conn, remot
 			_ = conn.Close(wsCloseForbidden, "device not allowed")
 			return
 		}
-		if rows < 1 || cols < 1 || rows > 500 || cols > 500 {
-			_ = conn.Close(wsCloseHelloTimeout, "invalid terminal size")
-			return
-		}
 		shell, viewer, err := s.startWSShell(conn, reqCtx, verified, deviceID, remoteAddr, rows, cols)
 		if err != nil {
 			if errors.Is(err, errRecordingUnavailable) {
@@ -210,13 +206,11 @@ func (s *Server) serveWSConn(reqCtx context.Context, conn *websocket.Conn, remot
 		s.runWSViewer(shell, viewer)
 
 	case "reattach":
+		reqRows, reqCols := 0, 0
 		if hello.Rows != 0 || hello.Cols != 0 {
-			if rows < 1 || cols < 1 || rows > 500 || cols > 500 {
-				_ = conn.Close(wsCloseHelloTimeout, "invalid terminal size")
-				return
-			}
+			reqRows, reqCols = rows, cols
 		}
-		shell, viewer, code, reason := s.reattachWSShell(conn, reqCtx, verified, hello.Received, hello.Rows, hello.Cols)
+		shell, viewer, code, reason := s.reattachWSShell(conn, reqCtx, verified, hello.Received, reqRows, reqCols)
 		if viewer == nil {
 			_ = conn.Close(code, reason)
 			return
@@ -229,6 +223,9 @@ func (s *Server) serveWSConn(reqCtx context.Context, conn *websocket.Conn, remot
 	}
 }
 
+// normalizeInitialSize fills in a missing size (24x80) and clamps the rest to
+// 1-500, the range resize accepts. A browser that reports an odd size gets a
+// usable terminal rather than a close code it would retry forever.
 func normalizeInitialSize(rows, cols int) (int, int) {
 	if rows == 0 {
 		rows = 24
@@ -236,7 +233,7 @@ func normalizeInitialSize(rows, cols int) (int, int) {
 	if cols == 0 {
 		cols = 80
 	}
-	return rows, cols
+	return min(max(rows, 1), 500), min(max(cols, 1), 500)
 }
 
 var errRecordingUnavailable = errors.New("recording unavailable")
@@ -489,7 +486,9 @@ func (s *Server) runWSShell(shell *wsShell, ch Channel, sess Session, rows, cols
 
 	switch {
 	case endReason == "grace_expired":
-		status = "incomplete"
+		// Nothing was lost: the shell was recorded to the end, then ended on
+		// purpose. "incomplete" stays reserved for recordings that may miss data.
+		status = "complete"
 		closeReason = "grace_expired"
 		wsCode = wsCloseShellUnavailable
 		wsReason = "grace_expired"
@@ -883,9 +882,24 @@ func (v *wsViewer) stop() {
 	v.cancel()
 }
 
+// forceClose sends the close frame first and cancels the viewer's context only
+// afterwards. Cancelling first makes coder/websocket drop the TCP connection
+// without a close frame, so the browser sees 1006 instead of the real code; on a
+// takeover that turns 4009 ("don't reconnect") into "reconnect", and two tabs
+// would keep taking the shell from each other. The close handshake runs in its
+// own goroutine because it can wait up to 5 s for a dead peer, and callers sit
+// on the shell's output path or a new viewer's handshake.
 func (v *wsViewer) forceClose(code websocket.StatusCode, reason string) {
-	v.stop()
-	_ = v.conn.Close(code, reason)
+	v.mu.Lock()
+	v.closed = true
+	v.queue = nil
+	v.queued = 0
+	v.cond.Broadcast()
+	v.mu.Unlock()
+	go func() {
+		_ = v.conn.Close(code, reason)
+		v.cancel()
+	}()
 }
 
 func (v *wsViewer) writeLoop() {
