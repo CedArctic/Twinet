@@ -43,6 +43,7 @@ type Metadata struct {
 	KeyID             string     `json:"kid,omitempty"`
 	RemoteAddress     string     `json:"remote_address,omitempty"`
 	Gateway           string     `json:"gateway"`
+	TwinetVersion     string     `json:"twinet_version,omitempty"`
 	Started           time.Time  `json:"started"`
 	Ended             *time.Time `json:"ended,omitempty"`
 	Status            string     `json:"status"`

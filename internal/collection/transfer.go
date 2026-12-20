@@ -129,7 +129,7 @@ func Handler(root, token string, receive bool) (http.Handler, error) {
 		if resource == "session.json" {
 			var m Metadata
 			err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&m)
-			if err != nil || m.ID != id || m.Schema != Schema || (m.Status != "recording" && m.Status != "complete" && m.Status != "incomplete") {
+			if err != nil || m.ID != id || m.Schema != Schema || (m.Status != "recording" && m.Status != "complete" && m.Status != "incomplete" && m.Status != "refused") {
 				http.Error(w, "invalid metadata", http.StatusBadRequest)
 				return
 			}
@@ -355,18 +355,25 @@ func (u *Uploader) request(ctx context.Context, method, path string, body []byte
 	return resp.StatusCode, resp.Header, nil
 }
 
+// UploadAck is persisted to uploaded.json only after the collector verifies
+// the session's final size, event count, and SHA-256 (HTTP 204).
+// Field names match existing uploaded.json files on disk.
+type UploadAck struct {
+	URL        string
+	Hash       string
+	Offset     int64
+	VerifiedAt time.Time `json:"verified_at,omitempty"`
+}
+
 func (u *Uploader) syncOne(ctx context.Context, m Metadata) error {
 	dir, _ := sessionDir(u.Root, m.ID)
 	ackPath := filepath.Join(dir, "uploaded.json")
-	var ack struct {
-		URL, Hash string
-		Offset    int64
-	}
+	var ack UploadAck
 	if b, err := os.ReadFile(ackPath); err == nil {
 		_ = json.Unmarshal(b, &ack)
 	}
 	if ack.URL != u.URL {
-		ack.Offset, ack.Hash = 0, ""
+		ack.Offset, ack.Hash, ack.VerifiedAt = 0, "", time.Time{}
 	}
 	if m.Status != "recording" && ack.Hash == m.SHA256 && ack.Hash != "" {
 		return nil
@@ -383,7 +390,7 @@ func (u *Uploader) syncOne(ctx context.Context, m Metadata) error {
 		b, _ = json.Marshal(m)
 		status, _, err = u.request(ctx, "PUT", base+"session.json", b)
 		if err == nil && status == 204 {
-			ack.URL, ack.Hash = u.URL, m.SHA256
+			ack.URL, ack.Hash, ack.Offset, ack.VerifiedAt = u.URL, m.SHA256, m.Bytes, time.Now().UTC()
 			b, _ = json.Marshal(ack)
 			return atomicFile(ackPath, b)
 		}
@@ -438,6 +445,7 @@ func (u *Uploader) syncOne(ctx context.Context, m Metadata) error {
 			return fmt.Errorf("collector finalize returned HTTP %d", status)
 		}
 		ack.Hash = m.SHA256
+		ack.VerifiedAt = time.Now().UTC()
 	}
 	ack.URL = u.URL
 	b, _ = json.Marshal(ack)

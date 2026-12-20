@@ -92,12 +92,15 @@ type Config struct {
 	Listen  string
 	// LegacyBase, when non-zero, additionally listens on base+ASN for each AS,
 	// reproducing the "ssh -p 2003" entry point students may already know.
-	LegacyBase        int
-	Logger            *slog.Logger
-	Collection        *collection.Store
-	CaptureInput      bool
-	ShellEvents       bool
-	ApplicationEvents bool
+	LegacyBase          int
+	Logger              *slog.Logger
+	Collection          *collection.Store
+	CaptureInput        bool
+	ShellEvents         bool
+	ApplicationEvents   bool
+	HookReadyTimeout    time.Duration
+	TwinetVersion       string
+	RecordClientAddress bool
 
 	// WebSocket front-end settings. When WSListen is non-empty, Serve also
 	// exposes /term using ticket verification and the configured Origin.
@@ -398,6 +401,7 @@ func (s *Server) handleSession(ctx context.Context, ch ssh.Channel, reqs <-chan 
 	control := terminal.New(24, 80)
 	ctx = terminal.With(ctx, control)
 	var recording *collection.Recording
+	var recorded *recordedChannel
 	var done chan int
 	for {
 		select {
@@ -407,12 +411,20 @@ func (s *Server) handleSession(ctx context.Context, ch ssh.Channel, reqs <-chan 
 				<-done
 			}
 			if recording != nil {
-				_ = recording.Close("incomplete", "connection interrupted", -1)
+				if recorded != nil && recorded.refused() != "" {
+					_ = recording.Close("refused", recorded.refused(), 126)
+				} else {
+					_ = recording.Close("incomplete", "connection interrupted", -1)
+				}
 			}
 			return
 		case code := <-done:
 			if recording != nil {
-				if err := recording.Close("complete", "", code); err != nil {
+				closeStatus, closeReason := "complete", ""
+				if recorded != nil && recorded.refused() != "" {
+					closeStatus, closeReason = "refused", recorded.refused()
+				}
+				if err := recording.Close(closeStatus, closeReason, code); err != nil {
 					code = 1
 					s.cfg.Logger.Error("finalizing recording", "error", err)
 				}
@@ -472,6 +484,7 @@ func (s *Server) handleSession(ctx context.Context, ch ssh.Channel, reqs <-chan 
 					return
 				}
 				recording = r
+				recorded, _ = wrapped.(*recordedChannel)
 				_ = req.Reply(true, nil)
 				done = make(chan int, 1)
 				runDone := done
@@ -509,7 +522,7 @@ func (s *Server) run(ctx context.Context, ch Channel, sess Session, cmd []string
 				return 0
 			}
 			code, err := s.executeSession(ctx, ch, sess, chosen,
-				[]string{"/bin/sh", "-lc", "exec /bin/bash 2>/dev/null || exec /bin/sh"},
+				[]string{"bash", "-i"},
 				tty, rows, cols, true)
 			if err != nil {
 				fmt.Fprintf(ch.Stderr(), "twinet: %v\r\n", err)

@@ -152,7 +152,7 @@ func collectionToken(path string) (string, error) {
 	return token, nil
 }
 
-func uploadRecordings(ctx context.Context, u *collection.Uploader, interval time.Duration, done chan<- struct{}) {
+func uploadRecordings(ctx context.Context, u *collection.Uploader, store *collection.Store, pruneDelay time.Duration, interval time.Duration, done chan<- struct{}) {
 	defer close(done)
 	delay := interval
 	for {
@@ -169,6 +169,15 @@ func uploadRecordings(ctx context.Context, u *collection.Uploader, interval time
 			delay = min(delay*2, time.Minute)
 		} else {
 			delay = interval
+		}
+		if store != nil && pruneDelay >= 0 {
+			pruned, freed, err := store.Prune(time.Now().UTC(), pruneDelay)
+			if err != nil {
+				slog.Warn("collection spool prune reported errors", "error", err)
+			}
+			if pruned > 0 {
+				slog.Info("pruned verified collection sessions from spool", "sessions", pruned, "freed_bytes", freed)
+			}
 		}
 	}
 }

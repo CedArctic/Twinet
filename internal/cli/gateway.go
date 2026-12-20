@@ -71,8 +71,8 @@ func newGatewayEndpointsCmd(opts *Options) *cobra.Command {
 }
 
 func newGatewayRunCmd(opts *Options) *cobra.Command {
-	var record, recordInput, shellEvents bool
-	var recordDir, collectorURL, collectionTokenFile string
+	var record, recordInput, shellEvents, recordClientAddress bool
+	var recordDir, collectorURL, collectionTokenFile, pruneDelayRaw string
 	var wsListen, wsOrigin, jwksFile, gracePeriodRaw string
 	var (
 		listen     string
@@ -176,6 +176,19 @@ func newGatewayRunCmd(opts *Options) *cobra.Command {
 			if cmd.Flags().Changed("shell-events") {
 				shell = shellEvents
 			}
+			if cmd.Flags().Changed("record-client-address") {
+				policy.RecordClientAddress = recordClientAddress
+			}
+			if cmd.Flags().Changed("prune-delay") {
+				policy.PruneDelay = pruneDelayRaw
+			}
+			pruneDelay := collection.DefaultPruneDelay
+			if policy.PruneDelay != "" {
+				pruneDelay, err = time.ParseDuration(policy.PruneDelay)
+				if err != nil {
+					return fmt.Errorf("invalid collection prune delay %q: %w", policy.PruneDelay, err)
+				}
+			}
 			var store *collection.Store
 			var uploader *collection.Uploader
 			interval := 2 * time.Second
@@ -274,6 +287,7 @@ func newGatewayRunCmd(opts *Options) *cobra.Command {
 			srv, err := access.New(access.Config{
 				Topology: top, Roster: roster, Exec: ex, HostKey: key,
 				Listen: listen, LegacyBase: legacyBase, Collection: store, CaptureInput: input, ShellEvents: shell, ApplicationEvents: applications,
+				TwinetVersion: Commit, RecordClientAddress: policy.RecordClientAddress,
 				WSListen: activeWSListen, WSOrigin: wsPolicy.Origin, GracePeriod: gracePeriod, Tickets: verifier,
 			})
 			if err != nil {
@@ -319,7 +333,7 @@ func newGatewayRunCmd(opts *Options) *cobra.Command {
 			if uploader != nil {
 				uploadCtx, cancel := context.WithCancel(ctx)
 				done := make(chan struct{})
-				go uploadRecordings(uploadCtx, uploader, interval, done)
+				go uploadRecordings(uploadCtx, uploader, store, pruneDelay, interval, done)
 				defer func() { cancel(); <-done }()
 			}
 			return srv.Serve(ctx)
@@ -332,6 +346,8 @@ func newGatewayRunCmd(opts *Options) *cobra.Command {
 	cmd.Flags().Bool("application-events", true, "collect supported application commands when collection is enabled")
 	cmd.Flags().StringVar(&collectorURL, "collector-url", "", "automatically upload recordings to this collector URL")
 	cmd.Flags().StringVar(&collectionTokenFile, "collection-token-file", "", "file containing the collector bearer token")
+	cmd.Flags().StringVar(&pruneDelayRaw, "prune-delay", "", "how long verified sessions remain in the local spool before deletion (default 4h; negative disables)")
+	cmd.Flags().BoolVar(&recordClientAddress, "record-client-address", false, "record client IP address in session metadata (off by default)")
 	cmd.Flags().StringVar(&listen, "listen", "", "address to listen on")
 	cmd.Flags().StringVar(&rosterPath, "roster", "", "path to the roster")
 	cmd.Flags().StringVar(&hostKey, "host-key", "", "path to the gateway's host key")
