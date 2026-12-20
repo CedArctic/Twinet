@@ -36,6 +36,7 @@ const (
 	wsCloseTakeover         websocket.StatusCode = 4009
 	wsCloseSizeCapReached   websocket.StatusCode = 4010
 	wsCloseRecordingUnavail websocket.StatusCode = 4011
+	wsCloseHookMissing      websocket.StatusCode = 4012
 	wsCloseShellUnavailable websocket.StatusCode = 4013
 )
 
@@ -460,7 +461,7 @@ func (s *Server) reattachWSShell(conn *websocket.Conn, parentCtx context.Context
 }
 
 func (s *Server) runWSShell(shell *wsShell, ch Channel, sess Session, rows, cols int) {
-	cmd := []string{"/bin/sh", "-lc", "exec /bin/bash 2>/dev/null || exec /bin/sh"}
+	cmd := []string{"bash", "-i"}
 	code, runErr := s.executeSession(shell.ctx, ch, sess, sess.Device, cmd, true, rows, cols, true)
 
 	shell.mu.Lock()
@@ -493,6 +494,11 @@ func (s *Server) runWSShell(shell *wsShell, ch Channel, sess Session, rows, cols
 		wsCode = wsCloseShellUnavailable
 		wsReason = "grace_expired"
 		_ = shell.recording.Add("grace_expired", nil, map[string]any{"source": "gateway"})
+	case errors.Is(runErr, errHookMissing):
+		status = "refused"
+		closeReason = runErr.Error()
+		wsCode = wsCloseHookMissing
+		wsReason = "device shell has no recording hook"
 	case endReason == "gateway shutdown":
 		status = "incomplete"
 		closeReason = "gateway shutdown"

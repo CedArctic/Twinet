@@ -146,7 +146,7 @@ func TestApplicationEnvironmentReachesTheExecutedCommand(t *testing.T) {
 	c := &recordedChannel{out: &recordedOutput{}, errOut: &recordedOutput{}}
 	cmd := prepareCollectionCommand(c, []string{"/bin/sh", "-c", `printf '%s:%s' "${#TWINET_COLLECTION_NONCE}" "$TWINET_COLLECTION_FD"`}, false, true)
 	output, err := exec.Command(cmd[0], cmd[1:]...).Output()
-	if err != nil || string(output) != "32:9" {
+	if err != nil || string(output) != "32:73" {
 		t.Fatalf("application environment lost: %q %v", output, err)
 	}
 }

@@ -3,13 +3,11 @@ package access
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strconv"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +32,9 @@ type recordedChannel struct {
 	fragments         map[string]*applicationFragment
 	parentCommand     string
 	applicationEvents bool
+	shells            *shellTracker
+	refusedMu         sync.Mutex
+	refusedReason     string
 	Channel
 	recording    *collection.Recording
 	captureInput bool
@@ -63,11 +64,30 @@ func (c *recordedChannel) Read(p []byte) (int, error) {
 	return c.ReadContext(context.Background(), p)
 }
 
+func (c *recordedChannel) setRefused(reason string) {
+	c.refusedMu.Lock()
+	if c.refusedReason == "" {
+		c.refusedReason = reason
+	}
+	c.refusedMu.Unlock()
+}
+
+func (c *recordedChannel) refused() string {
+	c.refusedMu.Lock()
+	defer c.refusedMu.Unlock()
+	return c.refusedReason
+}
+
 func (c *recordedChannel) ReadContext(ctx context.Context, p []byte) (int, error) {
 	n, err := (scopedInput{ctx: ctx, channel: c.Channel}).Read(p)
-	if n > 0 && c.captureInput {
-		if recordErr := c.recording.Add("input", p[:n], nil); recordErr != nil {
-			return 0, c.fail(recordErr)
+	if n > 0 {
+		if c.captureInput {
+			if recordErr := c.recording.Add("input", p[:n], nil); recordErr != nil {
+				return 0, c.fail(recordErr)
+			}
+		}
+		if c.shells != nil {
+			c.shells.recordInput(p[:n])
 		}
 	}
 	return n, err
@@ -156,63 +176,24 @@ func (o *recordedOutput) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-var historyPrefix = regexp.MustCompile(`^\s*[0-9]+\s{2}`)
-
 func (o *recordedOutput) shellEvent(message string) bool {
 	if strings.HasPrefix(message, "app;") || strings.HasPrefix(message, "capability;") {
-		return o.channel.applicationEvent(message)
-	}
-	fields := strings.Split(message, ";")
-	if len(fields) != 4 {
-		return false
-	}
-	command, err := base64.StdEncoding.DecodeString(fields[1])
-	if err != nil {
-		return false
-	}
-	cwd, err := base64.StdEncoding.DecodeString(fields[2])
-	if err != nil {
-		return false
-	}
-	data := map[string]any{"source": "bash_reported", "cwd": string(cwd)}
-	kind := ""
-	switch fields[0] {
-	case "ready":
-		kind = "shell_ready"
-	case "start":
-		o.commandID, _ = collection.NewID()
-		data["command"] = historyPrefix.ReplaceAllString(string(command), "")
-		kind = "command_start"
-	case "end":
-		if o.commandID == "" {
-			return true
+		ok := o.channel.applicationEvent(message)
+		if ok && o.channel.shells != nil {
+			o.channel.shells.resetGap()
 		}
-		status, err := strconv.Atoi(fields[3])
-		if err != nil {
-			return false
-		}
-		data["exit_code"] = status
-		kind = "command_end"
-	default:
-		return false
+		return ok
 	}
-	data["command_id"] = o.commandID
-	if kind == "command_end" {
-		o.commandID = ""
+	if o.channel.shells != nil {
+		return o.channel.shells.handle(message)
 	}
-	_ = o.channel.fail(o.channel.recording.Add(kind, nil, data))
-	return true
+	return false
 }
 
 func (o *recordedOutput) finish() error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	err := o.writeRaw(o.pending)
-	if o.commandID != "" {
-		if recordErr := o.channel.recording.Add("command_incomplete", nil, map[string]any{"source": "bash_reported", "command_id": o.commandID, "reason": "shell ended before another prompt"}); err == nil {
-			err = recordErr
-		}
-	}
 	o.pending = nil
 	o.prefix = nil
 	o.commandID = ""
@@ -220,6 +201,8 @@ func (o *recordedOutput) finish() error {
 }
 
 // prepareCollectionCommand enables reports only inside the recorded execution.
+// Interactive shells require the image hook at /etc/bash/twinet.sh with fd 73
+// open and never fall back to /bin/sh.
 func prepareCollectionCommand(ch *recordedChannel, cmd []string, shell, applications bool) []string {
 	ch.applicationEvents = applications
 	nonce, _ := collection.NewID()
@@ -231,49 +214,13 @@ func prepareCollectionCommand(ch *recordedChannel, cmd []string, shell, applicat
 	ch.errOut.prefix = prefix
 	ch.errOut.mu.Unlock()
 	if shell {
-		cmd = instrumentedShell(nonce)
+		ch.shells = newShellTracker(ch, true)
+		return hookLaunchCommand(nonce, applications)
 	}
 	if applications {
-		setup := `exec 9>&2
-cap=absent
-if command -v vtysh >/dev/null 2>&1; then
-  cap=$(vtysh --twinet-collection-version 2>/dev/null) || cap=unsupported
-  [ "$cap" = 1 ] || cap=unsupported
-fi
-printf '\033]777;twinet=__TWINET_NONCE_VALUE__;capability;vtysh;%s\007' "$cap" >&9
-export TWINET_COLLECTION_NONCE=__TWINET_NONCE_VALUE__ TWINET_COLLECTION_FD=9
-exec "$@"`
-		setup = strings.ReplaceAll(setup, "__TWINET_NONCE_VALUE__", nonce)
-		cmd = append([]string{"/bin/sh", "-c", setup, "twinet-collection"}, cmd...)
+		return applicationSetupCommand(nonce, cmd)
 	}
 	return cmd
-}
-
-// instrumentedShell uses a temporary rcfile only for this shell. The outer
-// gateway recording remains active if the student replaces or changes Bash.
-func instrumentedShell(nonce string) []string {
-	script := `rm -f -- "${BASH_SOURCE[0]}"
-[[ -f /etc/bash.bashrc ]] && source /etc/bash.bashrc
-[[ -f ~/.bashrc ]] && source ~/.bashrc
-HISTCONTROL=
-HISTIGNORE=
-set -o history
-__twinet_emit() {
-  local kind="$1" command="$2" code="$3" c w
-  c=$(printf '%s' "$command" | base64 | tr -d '\n')
-  w=$(printf '%s' "$PWD" | base64 | tr -d '\n')
-  printf '\033]777;twinet=NONCE;%s;%s;%s;%s\007' "$kind" "$c" "$w" "$code" >&2
-}
-__twinet_start() { __twinet_emit start "$(HISTTIMEFORMAT= builtin history 1)" ''; }
-__twinet_end() { __twinet_emit end '' "$1"; }
-PS0='$(__twinet_start)'
-PROMPT_COMMAND='__twinet_end "$?"'
-__twinet_emit ready '' ''
-`
-	script = strings.ReplaceAll(script, "NONCE", nonce)
-	encoded := base64.StdEncoding.EncodeToString([]byte(script))
-	command := `if command -v bash >/dev/null 2>&1; then f=$(mktemp /tmp/twinet-shell.XXXXXXXX) || exit 1; printf '%s' '` + encoded + `' | base64 -d > "$f" || exit 1; exec bash --rcfile "$f" -i; else exec /bin/sh; fi`
-	return []string{"/bin/sh", "-c", command}
 }
 
 func (s *Server) executeSession(ctx context.Context, ch Channel, sess Session, device string, cmd []string, tty bool, rows, cols int, interactive bool) (int, error) {
@@ -294,6 +241,9 @@ func (s *Server) executeSession(ctx context.Context, ch Channel, sess Session, d
 	if d, ok := s.cfg.Topology.Device(device); ok {
 		fields["container"] = d.Container
 		fields["node"] = d.Node
+		if d.ImageID != "" {
+			fields["image_digest"] = d.ImageID
+		}
 	}
 	if err := c.recording.Add("device_start", nil, fields); err != nil {
 		return 1, c.fail(err)
@@ -308,12 +258,30 @@ func (s *Server) executeSession(ctx context.Context, ch Channel, sess Session, d
 	if shell || s.cfg.ApplicationEvents {
 		cmd = prepareCollectionCommand(c, cmd, shell, s.cfg.ApplicationEvents)
 	}
+	if shell && c.shells != nil {
+		c.shells.startReadyTimer(s.cfg.HookReadyTimeout)
+	}
 	code, runErr := s.cfg.Exec.Shell(ctx, device, cmd, stdin, ch, ch.Stderr(), tty, rows, cols)
+	if c.shells != nil {
+		c.shells.stopReadyTimer()
+	}
 	if err := c.out.finish(); err != nil && runErr == nil {
 		runErr = err
 	}
 	if err := c.errOut.finish(); err != nil && runErr == nil {
 		runErr = err
+	}
+	if c.shells != nil {
+		if err := c.shells.finish(); err != nil && runErr == nil {
+			runErr = err
+		}
+		if refusal := c.shells.refusalError(); refusal != nil {
+			c.setRefused(refusal.Error())
+			runErr = refusal
+			if code == 0 {
+				code = 126
+			}
+		}
 	}
 	if err := c.finishApplications(); err != nil && runErr == nil {
 		runErr = err
@@ -332,11 +300,29 @@ func (s *Server) executeSession(ctx context.Context, ch Channel, sess Session, d
 	return code, runErr
 }
 
+func resolveTwinetVersion(configured string) string {
+	if configured != "" && configured != "none" {
+		return configured
+	}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, setting := range info.Settings {
+			if setting.Key == "vcs.revision" && setting.Value != "" {
+				return setting.Value
+			}
+		}
+	}
+	return ""
+}
+
 func (s *Server) startRecording(ch Channel, sess Session, tty bool, rows, cols int, cancel context.CancelFunc) (Channel, *collection.Recording, error) {
 	if s.cfg.Collection == nil {
 		return ch, nil, nil
 	}
 	host, _ := os.Hostname()
+	remoteAddr := ""
+	if s.cfg.RecordClientAddress {
+		remoteAddr = sess.RemoteAddress
+	}
 	m := collection.Metadata{
 		Lab:               s.cfg.Topology.Name,
 		Group:             sess.Group,
@@ -348,8 +334,9 @@ func (s *Server) startRecording(ch Channel, sess Session, tty bool, rows, cols i
 		CourseSession:     sess.CourseSession,
 		ActorKind:         sess.ActorKind,
 		TicketID:          sess.TicketID,
-		RemoteAddress:     sess.RemoteAddress,
+		RemoteAddress:     remoteAddr,
 		Gateway:           host,
+		TwinetVersion:     resolveTwinetVersion(s.cfg.TwinetVersion),
 		CaptureInput:      s.cfg.CaptureInput,
 		ShellEvents:       s.cfg.ShellEvents,
 		ApplicationEvents: s.cfg.ApplicationEvents,
@@ -372,10 +359,10 @@ func (s *Server) RecoverExecutions(root string) error {
 		return err
 	}
 	for _, m := range metas {
-		if m.Lab != s.cfg.Topology.Name || m.Status != "incomplete" || m.Reason != "gateway stopped before session was finalized" {
+		if m.Lab != s.cfg.Topology.Name || m.Status != "incomplete" || m.Reason != collection.InterruptedReason {
 			continue
 		}
-		ack := filepath.Join(root, m.ID, "executions-cleaned")
+		ack := filepath.Join(root, m.ID, collection.ExecutionsCleanedFile)
 		if _, err := os.Stat(ack); err == nil {
 			continue
 		} else if !os.IsNotExist(err) {
