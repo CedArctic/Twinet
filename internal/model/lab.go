@@ -1246,6 +1246,7 @@ type Collection struct {
 type WebSocket struct {
 	Enabled     bool   `yaml:"enabled" json:"enabled"`
 	Listen      string `yaml:"listen,omitempty" json:"listen,omitempty"`
+	ExecListen  string `yaml:"exec_listen,omitempty" json:"exec_listen,omitempty"`
 	Origin      string `yaml:"origin,omitempty" json:"origin,omitempty"`
 	JWKSFile    string `yaml:"jwks_file,omitempty" json:"jwks_file,omitempty"`
 	GracePeriod string `yaml:"grace_period,omitempty" json:"grace_period,omitempty"`

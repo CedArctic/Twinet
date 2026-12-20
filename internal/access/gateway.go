@@ -51,6 +51,7 @@ type Session struct {
 	Device                                           string
 	Actor, AuthMethod, KeyFingerprint, RemoteAddress string
 	CourseSession, ActorKind, TicketID, KeyID        string
+	CodexThreadID, CodexItemID                       string
 }
 
 var _ Channel = (ssh.Channel)(nil)
@@ -109,6 +110,11 @@ type Config struct {
 	JWKSPath    string
 	GracePeriod time.Duration
 	Tickets     *TicketVerifier
+
+	// ExecListen, when non-empty, serves POST /v1/exec on a separate,
+	// non-public (loopback or private) address. It shares Tickets with the
+	// WebSocket gateway and is never served on WSListen.
+	ExecListen string
 }
 
 const defaultGracePeriod = 10 * time.Minute
@@ -124,9 +130,10 @@ type Server struct {
 	mu       sync.Mutex
 	sessions int
 
-	wsMu     sync.Mutex
-	wsShells map[string]*wsShell
-	wsServer *http.Server
+	wsMu       sync.Mutex
+	wsShells   map[string]*wsShell
+	wsServer   *http.Server
+	execServer *http.Server
 
 	listeners   []net.Listener
 	connections sync.WaitGroup
@@ -169,6 +176,17 @@ func New(cfg Config) (*Server, error) {
 		}
 		if cfg.Collection == nil {
 			return nil, fmt.Errorf("the WebSocket gateway needs recording on: there is no unrecorded mode")
+		}
+	}
+	if cfg.ExecListen != "" {
+		if err := validateNonPublicListen(cfg.ExecListen); err != nil {
+			return nil, err
+		}
+		if cfg.WSListen != "" && cfg.ExecListen == cfg.WSListen {
+			return nil, fmt.Errorf("exec listen address must be separate from WebSocket listen address %q", cfg.WSListen)
+		}
+		if tickets == nil {
+			return nil, fmt.Errorf("the one-shot exec endpoint needs a JWKS file or ticket verifier")
 		}
 	}
 
@@ -303,9 +321,46 @@ func (s *Server) Serve(ctx context.Context) error {
 		s.cfg.Logger.Info("gateway WebSocket listening", "addr", s.cfg.WSListen, "origin", s.cfg.WSOrigin)
 	}
 
+	var execErrCh chan error
+	if s.cfg.ExecListen != "" {
+		execLn, err := net.Listen("tcp", s.cfg.ExecListen)
+		if err != nil {
+			if s.wsServer != nil {
+				shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = s.wsServer.Shutdown(shutCtx)
+				cancel()
+			}
+			for _, l := range s.listeners {
+				_ = l.Close()
+			}
+			return fmt.Errorf("listen one-shot exec on %s: %w", s.cfg.ExecListen, err)
+		}
+		s.listeners = append(s.listeners, execLn)
+		s.execServer = &http.Server{
+			Handler:           s.ExecHandler(),
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       15 * time.Second,
+			WriteTimeout:      90 * time.Second,
+		}
+		execErrCh = make(chan error, 1)
+		go func() {
+			err := s.execServer.Serve(execLn)
+			if err != nil && err != http.ErrServerClosed {
+				execErrCh <- err
+			}
+			close(execErrCh)
+		}()
+		s.cfg.Logger.Info("gateway one-shot exec listening", "addr", s.cfg.ExecListen)
+	}
+
 	go func() {
 		<-ctx.Done()
 		s.closeWSShells("gateway shutdown")
+		if s.execServer != nil {
+			shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = s.execServer.Shutdown(shutCtx)
+			cancel()
+		}
 		if s.wsServer != nil {
 			shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			_ = s.wsServer.Shutdown(shutCtx)
@@ -320,6 +375,11 @@ func (s *Server) Serve(ctx context.Context) error {
 	s.connections.Wait()
 	if wsErrCh != nil {
 		if err := <-wsErrCh; err != nil {
+			return err
+		}
+	}
+	if execErrCh != nil {
+		if err := <-execErrCh; err != nil {
 			return err
 		}
 	}

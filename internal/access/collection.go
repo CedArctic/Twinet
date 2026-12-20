@@ -334,6 +334,8 @@ func (s *Server) startRecording(ch Channel, sess Session, tty bool, rows, cols i
 		CourseSession:     sess.CourseSession,
 		ActorKind:         sess.ActorKind,
 		TicketID:          sess.TicketID,
+		CodexThreadID:     sess.CodexThreadID,
+		CodexItemID:       sess.CodexItemID,
 		RemoteAddress:     remoteAddr,
 		Gateway:           host,
 		TwinetVersion:     resolveTwinetVersion(s.cfg.TwinetVersion),

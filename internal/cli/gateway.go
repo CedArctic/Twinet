@@ -73,7 +73,7 @@ func newGatewayEndpointsCmd(opts *Options) *cobra.Command {
 func newGatewayRunCmd(opts *Options) *cobra.Command {
 	var record, recordInput, shellEvents, recordClientAddress bool
 	var recordDir, collectorURL, collectionTokenFile, pruneDelayRaw string
-	var wsListen, wsOrigin, jwksFile, gracePeriodRaw string
+	var wsListen, execListen, wsOrigin, jwksFile, gracePeriodRaw string
 	var (
 		listen     string
 		rosterPath string
@@ -242,6 +242,9 @@ func newGatewayRunCmd(opts *Options) *cobra.Command {
 				wsPolicy.Listen = wsListen
 				wsPolicy.Enabled = wsListen != ""
 			}
+			if cmd.Flags().Changed("exec-listen") {
+				wsPolicy.ExecListen = execListen
+			}
 			if wsOrigin != "" {
 				wsPolicy.Origin = wsOrigin
 			}
@@ -254,6 +257,7 @@ func newGatewayRunCmd(opts *Options) *cobra.Command {
 			var gracePeriod time.Duration
 			var verifier *access.TicketVerifier
 			activeWSListen := ""
+			activeExecListen := wsPolicy.ExecListen
 			if wsPolicy.Enabled {
 				activeWSListen = wsPolicy.Listen
 				if activeWSListen == "" {
@@ -262,8 +266,10 @@ func newGatewayRunCmd(opts *Options) *cobra.Command {
 				if wsPolicy.Origin == "" {
 					return fmt.Errorf("websocket gateway requires an allowed origin (--ws-origin or access.websocket.origin)")
 				}
+			}
+			if activeWSListen != "" || activeExecListen != "" {
 				if wsPolicy.JWKSFile == "" {
-					return fmt.Errorf("websocket gateway requires a JWKS file (--jwks-file or access.websocket.jwks_file)")
+					return fmt.Errorf("ticket gateway requires a JWKS file (--jwks-file or access.websocket.jwks_file)")
 				}
 				if store == nil {
 					return fmt.Errorf("websocket gateway requires recording (access.collection.enabled or --record): there is no unrecorded mode")
@@ -289,6 +295,7 @@ func newGatewayRunCmd(opts *Options) *cobra.Command {
 				Listen: listen, LegacyBase: legacyBase, Collection: store, CaptureInput: input, ShellEvents: shell, ApplicationEvents: applications,
 				TwinetVersion: Commit, RecordClientAddress: policy.RecordClientAddress,
 				WSListen: activeWSListen, WSOrigin: wsPolicy.Origin, GracePeriod: gracePeriod, Tickets: verifier,
+				ExecListen: activeExecListen,
 			})
 			if err != nil {
 				return err
@@ -326,6 +333,10 @@ func newGatewayRunCmd(opts *Options) *cobra.Command {
 				fmt.Fprintf(cmd.OutOrStdout(),
 					"websocket /term on %s (origin %s)\n", activeWSListen, wsPolicy.Origin)
 			}
+			if activeExecListen != "" {
+				fmt.Fprintf(cmd.OutOrStdout(),
+					"one-shot exec /v1/exec on %s\n", activeExecListen)
+			}
 			if legacyBase > 0 {
 				fmt.Fprintf(cmd.OutOrStdout(),
 					"legacy per-AS ports from %d; the port implies the AS but does not authorise it\n", legacyBase)
@@ -353,6 +364,7 @@ func newGatewayRunCmd(opts *Options) *cobra.Command {
 	cmd.Flags().StringVar(&hostKey, "host-key", "", "path to the gateway's host key")
 	cmd.Flags().IntVar(&legacyBase, "legacy-base", 0, "also listen on base+ASN per student AS")
 	cmd.Flags().StringVar(&wsListen, "ws-listen", "", "address to serve WebSocket /term on (empty disables)")
+	cmd.Flags().StringVar(&execListen, "exec-listen", "", "non-public address to serve one-shot POST /v1/exec on (empty disables)")
 	cmd.Flags().StringVar(&wsOrigin, "ws-origin", "", "exact allowed Origin for WebSocket /term")
 	cmd.Flags().StringVar(&jwksFile, "jwks-file", "", "path to Ed25519 JWKS file for ticket verification (reloaded on SIGHUP)")
 	cmd.Flags().StringVar(&gracePeriodRaw, "grace-period", "", "how long detached WebSocket shells stay alive (default 10m)")
