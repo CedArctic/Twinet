@@ -359,10 +359,10 @@ func (s *Server) RecoverExecutions(root string) error {
 		return err
 	}
 	for _, m := range metas {
-		if m.Lab != s.cfg.Topology.Name || m.Status != "incomplete" || m.Reason != "gateway stopped before session was finalized" {
+		if m.Lab != s.cfg.Topology.Name || m.Status != "incomplete" || m.Reason != collection.InterruptedReason {
 			continue
 		}
-		ack := filepath.Join(root, m.ID, "executions-cleaned")
+		ack := filepath.Join(root, m.ID, collection.ExecutionsCleanedFile)
 		if _, err := os.Stat(ack); err == nil {
 			continue
 		} else if !os.IsNotExist(err) {

@@ -70,7 +70,7 @@ func TestPruneSafetyAndDelay(t *testing.T) {
 	writeUploadAck(t, dir, badSize, badSize.SHA256, badSize.Bytes-1, base)
 
 	// 4. Interrupted session with no executions-cleaned -> never deleted.
-	interrupted := makeFinishedSession(t, s, "incomplete", interruptedReason)
+	interrupted := makeFinishedSession(t, s, "incomplete", InterruptedReason)
 	writeUploadAck(t, dir, interrupted, interrupted.SHA256, interrupted.Bytes, base)
 
 	// 5. Verified session, eligible only after delay.

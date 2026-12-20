@@ -13,7 +13,15 @@ import (
 // interrupted, cleaned up) session stays in the local spool before deletion.
 const DefaultPruneDelay = 4 * time.Hour
 
-const interruptedReason = "gateway stopped before session was finalized"
+// InterruptedReason is the reason recovery writes on a session the gateway
+// didn't finalize. Prune and RecoverExecutions both match on it: if they
+// disagreed, a crashed session could be pruned before its leftover device
+// shells were cleaned up.
+const InterruptedReason = "gateway stopped before session was finalized"
+
+// ExecutionsCleanedFile marks an interrupted session whose leftover device
+// shells RecoverExecutions has dealt with.
+const ExecutionsCleanedFile = "executions-cleaned"
 
 // Prune removes sessions from the local spool strictly after delay has elapsed
 // since all of the following became true:
@@ -83,8 +91,8 @@ func (s *Store) Prune(now time.Time, delay time.Duration) (int, int64, error) {
 			readyAt = verifiedAt
 		}
 
-		if m.Status == "incomplete" && m.Reason == interruptedReason {
-			cleanedStat, err := os.Stat(filepath.Join(dir, "executions-cleaned"))
+		if m.Status == "incomplete" && m.Reason == InterruptedReason {
+			cleanedStat, err := os.Stat(filepath.Join(dir, ExecutionsCleanedFile))
 			if err != nil {
 				if !errors.Is(err, os.ErrNotExist) {
 					errs = errors.Join(errs, fmt.Errorf("session %s stat executions-cleaned: %w", m.ID, err))

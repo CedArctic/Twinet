@@ -570,7 +570,7 @@ func (s *Store) recover() error {
 			return err
 		}
 		r := &Recording{store: s, meta: m, file: f, seq: last.Seq, bytes: offset, start: time.Now().Add(-time.Duration(last.TimeNS))}
-		if err := r.Close("incomplete", "gateway stopped before session was finalized", -1); err != nil {
+		if err := r.Close("incomplete", InterruptedReason, -1); err != nil {
 			return err
 		}
 	}
