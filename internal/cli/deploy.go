@@ -939,10 +939,12 @@ func reportKeptOverlays(out io.Writer, kept []uint32) {
 
 func newExecCmd(opts *Options) *cobra.Command {
 	var (
-		asFilter int
-		kind     string
-		all      bool
-		token    string
+		asFilter  int
+		kind      string
+		all       bool
+		token     string
+		actorKind string
+		component string
 	)
 	cmd := &cobra.Command{
 		Use:   "exec [device] -- command...",
@@ -1019,7 +1021,12 @@ func newExecCmd(opts *Options) *cobra.Command {
 				if !ok {
 					return runtime.ExecResult{}, fmt.Errorf("device %s is placed on unknown node %q", d.ID, d.Node)
 				}
-				r, err := n.Exec(ctx, agent.ExecRequest{Container: d.Container, Cmd: command})
+				r, err := n.Exec(ctx, agent.ExecRequest{
+					Container: d.Container,
+					Cmd:       command,
+					ActorKind: actorKind,
+					Component: component,
+				})
 				return runtime.ExecResult{ExitCode: r.ExitCode, Stdout: r.Stdout, Stderr: r.Stderr}, err
 			}
 
@@ -1068,6 +1075,8 @@ func newExecCmd(opts *Options) *cobra.Command {
 	cmd.Flags().StringVar(&kind, "kind", "", "run across every device of one kind")
 	cmd.Flags().BoolVar(&all, "all", false, "run across every device")
 	cmd.Flags().StringVar(&token, "token", "", "agent token for cluster labs (or set TWINET_TOKEN)")
+	cmd.Flags().StringVar(&actorKind, "actor-kind", "", "optional actor_kind metadata for twinetd's exec log (e.g. system, staff)")
+	cmd.Flags().StringVar(&component, "component", "", "optional component metadata for twinetd's exec log (e.g. observer)")
 	return cmd
 }
 

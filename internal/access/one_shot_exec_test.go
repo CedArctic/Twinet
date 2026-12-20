@@ -24,6 +24,7 @@ import (
 
 	"github.com/HongyuHe/twinet/internal/collection"
 	"github.com/HongyuHe/twinet/internal/model"
+	"github.com/HongyuHe/twinet/internal/terminal"
 )
 
 type funcExecer struct {
@@ -576,5 +577,30 @@ func TestOneShotExecIsIsolatedFromWSListenerAndPublicAddrs(t *testing.T) {
 		if err := validateNonPublicListen(bad); err == nil {
 			t.Fatalf("validateNonPublicListen(%q) = nil, want error", bad)
 		}
+	}
+}
+
+func TestOneShotExecPassesTicketKindToTwinetd(t *testing.T) {
+	got := make(chan terminal.Actor, 1)
+	exec := &funcExecer{fn: func(ctx context.Context, _ string, _ []string, _, _ io.Writer) (int, error) {
+		got <- terminal.ActorFromContext(ctx)
+		return 0, nil
+	}}
+	env := newExecTestEnv(t, exec, true)
+	argv := []string{"vtysh", "-c", "show ip bgp"}
+	resp := postOneShotExec(t, env.execSrv.URL, map[string]any{
+		"ticket":    mustHarnessTicket(t, env.issuer, "jti-actor", "MSP", argv, "t1", "i1"),
+		"argv":      argv,
+		"timeout_s": 5,
+	})
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.ReadAll(resp.Body)
+	select {
+	case actor := <-got:
+		if actor.Kind != "harness" {
+			t.Fatalf("actor kind sent to twinetd = %q, want harness", actor.Kind)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("command never ran")
 	}
 }

@@ -252,6 +252,8 @@ func (s *Server) handleOneShotExec(w http.ResponseWriter, r *http.Request) {
 	execCtx, cancel := context.WithTimeout(r.Context(), time.Duration(req.TimeoutS)*time.Second)
 	defer cancel()
 	execCtx = terminal.WithExecutionID(execCtx, execID)
+	// twinetd's exec log records who asked: the ticket's kind ("harness").
+	execCtx = terminal.WithActor(execCtx, terminal.Actor{Kind: claims.Kind})
 
 	out := &oneShotOutputSink{
 		rec:    rec,

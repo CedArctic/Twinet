@@ -52,6 +52,8 @@ type Session struct {
 	Actor, AuthMethod, KeyFingerprint, RemoteAddress string
 	CourseSession, ActorKind, TicketID, KeyID        string
 	CodexThreadID, CodexItemID                       string
+	// Component is an optional label for twinetd's exec log (with ActorKind).
+	Component string
 }
 
 var _ Channel = (ssh.Channel)(nil)
