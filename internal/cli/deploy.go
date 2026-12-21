@@ -1755,7 +1755,10 @@ func strategyOf(top *model.Topology, rebalance, adopted bool) string {
 // starts a lab. Manifest validation also warns, but deploy output is commonly
 // the only log an operator retains.
 func warnSingleNodeDurability(w io.Writer, top *model.Topology) {
-	if top == nil || top.Lab == nil || clustered(top) {
+	if top == nil || top.Lab == nil {
+		return
+	}
+	if top.Lab.Placement.Strategy != "single-node" && len(top.Lab.Placement.Nodes) > 1 {
 		return
 	}
 	fmt.Fprintf(w,

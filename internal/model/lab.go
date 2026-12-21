@@ -1258,8 +1258,12 @@ type LegacyPorts struct {
 
 // Placement configures how ASes are distributed across cluster nodes.
 type Placement struct {
-	Strategy string     `yaml:"strategy,omitempty" json:"strategy,omitempty" jsonschema:"enum=pack-by-as,enum=spread-by-as,enum=single-node"`
-	Nodes    []NodeSpec `yaml:"nodes,omitempty" json:"nodes,omitempty"`
+	Strategy string `yaml:"strategy,omitempty" json:"strategy,omitempty" jsonschema:"enum=pack-by-as,enum=spread-by-as,enum=single-node"`
+	// Agent drives this lab through its node agents (twinetd) even when it
+	// uses single-node placement or lists only one node. It does not change
+	// state replication or durability warnings.
+	Agent bool       `yaml:"agent,omitempty" json:"agent,omitempty"`
+	Nodes []NodeSpec `yaml:"nodes,omitempty" json:"nodes,omitempty"`
 	// Runtime is the lab-wide container runtime default. A node can override
 	// it when a mixed Docker/Podman cluster is deliberate. Empty retains the
 	// historic Docker default.
