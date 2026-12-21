@@ -1261,6 +1261,11 @@ func (l *Loaded) validatePlacement(d *Diagnostics, file string) {
 				model.DefaultRuntime, strings.Join(runtime.RuntimeNames(), ", ")),
 			nodeAt(root, "placement"))
 	}
+	if p.Agent && len(p.Nodes) == 0 {
+		d.AddHint(file, "placement.nodes", nodeAt(root, "placement"),
+			"placement.agent requires at least one node with name and addr",
+			"list the node under placement.nodes with its name and agent addr (for example 127.0.0.1:7200)")
+	}
 	names := map[string]bool{}
 	pools := map[string]bool{}
 	fronts := 0
@@ -1269,6 +1274,11 @@ func (l *Loaded) validatePlacement(d *Diagnostics, file string) {
 		node := nodeAt(root, path)
 		if n.Name == "" {
 			d.Add(file, path+".name", "node name is required", node)
+		}
+		if p.Agent && strings.TrimSpace(n.Addr) == "" {
+			d.AddHint(file, path+".addr", nodeAt(root, path+".addr"),
+				fmt.Sprintf("node %q has no addr, which placement.agent requires", n.Name),
+				"set addr to the node agent's listen address (for example 127.0.0.1:7200)")
 		}
 		selectedRuntime := l.Lab.RuntimeForNode(n.Name)
 		if err := runtime.ValidateSelection(selectedRuntime, n.RuntimeSocket); err != nil {

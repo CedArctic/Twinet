@@ -113,6 +113,11 @@ placement:
 ```
 
 - `name` must match the `-node` value the agent is started with.
+- `agent` (optional boolean, default `false`) routes all CLI and gateway
+  operations through the node agent (`twinetd`) even for a single-node lab or
+  a manifest listing only one node. Every listed node must specify both `name`
+  and `addr`. State replication and single-node durability warnings are
+  unchanged.
 - `underlay_ip` is the VTEP source address. Add `underlay_dev` when a node has
   more than one candidate interface and you want the choice pinned.
 - `front: true` marks the node that publishes the web UI, the SSH gateway, and

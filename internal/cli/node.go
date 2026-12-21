@@ -38,10 +38,16 @@ func tokenFor(flagValue string) (string, error) {
 
 // clustered reports whether the lab should be driven through node agents.
 //
-// A single-node lab is driven directly by the CLI: requiring an agent to run a
-// lab on your laptop would be pointless ceremony. The moment a lab names more
-// than one node, agents are the only way to reach the other machines.
+// A single-node lab is driven directly by the CLI unless placement.agent is
+// set: requiring an agent to run a lab on a laptop would be pointless ceremony,
+// while setting agent: true routes deploy, exec, grading and gateway traffic
+// through twinetd (for audit logging and least-privilege access). The moment a
+// lab names more than one node without single-node strategy, agents are the
+// only way to reach the other machines.
 func clustered(top *model.Topology) bool {
+	if top.Lab.Placement.Agent {
+		return true
+	}
 	if top.Lab.Placement.Strategy == "single-node" {
 		return false
 	}
