@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/HongyuHe/twinet/internal/collection"
+	"github.com/HongyuHe/twinet/internal/images"
+	"github.com/HongyuHe/twinet/internal/model"
 	"github.com/HongyuHe/twinet/internal/terminal"
 )
 
@@ -245,8 +247,8 @@ func (s *Server) executeSession(ctx context.Context, ch Channel, sess Session, d
 	if d, ok := s.cfg.Topology.Device(device); ok {
 		fields["container"] = d.Container
 		fields["node"] = d.Node
-		if d.ImageID != "" {
-			fields["image_digest"] = d.ImageID
+		if digest := deviceImageDigest(d); digest != "" {
+			fields["image_digest"] = digest
 		}
 	}
 	if err := c.recording.Add("device_start", nil, fields); err != nil {
@@ -443,4 +445,14 @@ func (s *Server) RecoverExecutions(root string) error {
 		}
 	}
 	return nil
+}
+
+// deviceImageDigest is the device's image digest: from the image lock when the
+// lab has one, otherwise from a reference pinned as repo:tag@sha256:<hex>, as
+// twinet deploy stamps it. A plain development tag has none.
+func deviceImageDigest(d *model.Device) string {
+	if d.ImageID != "" {
+		return d.ImageID
+	}
+	return images.Digest(d.Image)
 }

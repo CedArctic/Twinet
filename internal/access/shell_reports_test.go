@@ -447,3 +447,20 @@ func TestSessionMetadataVersionDigestAndClientAddress(t *testing.T) {
 		t.Fatalf("remote_address=%q when enabled, want 198.51.100.7:4321", mOn.RemoteAddress)
 	}
 }
+
+func TestDeviceImageDigestFallsBackToPinnedReference(t *testing.T) {
+	hex := strings.Repeat("ab", 32)
+	for _, tc := range []struct {
+		name string
+		dev  model.Device
+		want string
+	}{
+		{"lock stamped", model.Device{Image: "router:dev@sha256:" + hex, ImageID: "sha256:fromlock"}, "sha256:fromlock"},
+		{"pinned reference", model.Device{Image: "router:dev@sha256:" + hex}, "sha256:" + hex},
+		{"plain tag", model.Device{Image: "router:dev"}, ""},
+	} {
+		if got := deviceImageDigest(&tc.dev); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
