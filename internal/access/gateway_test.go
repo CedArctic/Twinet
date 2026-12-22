@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/HongyuHe/twinet/internal/model"
 )
 
 // The roster is a file that can be copied. Storing what a student types would
@@ -398,4 +400,39 @@ func waitForListener(t *testing.T, addr string) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %s", addr)
+}
+
+// A switch's name is its bare switch name (S1) while its ID carries the L2
+// domain (as3/DCN_S1), which is what `twinet inspect` lists. Both resolve, only
+// within the session's AS, and a bare name two domains share is refused.
+func TestSwitchesResolveByIDWithinTheAS(t *testing.T) {
+	top := twoASTopology()
+	addSwitch := func(asn int, domain, sw string) {
+		d := &model.Device{ID: model.DeviceID(asn, domain+"_"+sw), Name: sw, ASN: asn, Kind: model.KindSwitch, L2Domain: domain}
+		top.Devices[d.ID] = d
+		top.ASes[asn].Devices = append(top.ASes[asn].Devices, d)
+	}
+	addSwitch(3, "DCN", "S1")
+	addSwitch(3, "DCS", "S2")
+	addSwitch(3, "DCS", "S1")
+	addSwitch(4, "DCN", "S9")
+	s := &Server{cfg: Config{Topology: top}}
+	sess := Session{AS: 3}
+
+	for name, want := range map[string]string{
+		"DCN_S1": "as3/DCN_S1", "dcn_s1": "as3/DCN_S1", "DCS_S1": "as3/DCS_S1",
+		"S2": "as3/DCS_S2", "DCS_S2": "as3/DCS_S2", "MSP": "as3/MSP",
+	} {
+		if got, err := s.resolve(sess, name); err != nil || got != want {
+			t.Errorf("resolve(%q) = %q, %v; want %q", name, got, err, want)
+		}
+	}
+	if _, err := s.resolve(sess, "S1"); err == nil || !strings.Contains(err.Error(), "several devices") {
+		t.Errorf("an ambiguous switch name resolved: %v", err)
+	}
+	for _, name := range []string{"DCN_S9", "S9", "as4/DCN_S9", "as3/DCN_S1", "../as4/DCN_S9"} {
+		if got, err := s.resolve(sess, name); err == nil {
+			t.Errorf("resolve(%q) reached %q", name, got)
+		}
+	}
 }

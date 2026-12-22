@@ -639,6 +639,12 @@ func (s *Server) run(ctx context.Context, ch Channel, sess Session, cmd []string
 // This is the authorisation boundary, and it is deliberately a lookup within
 // the session's own AS rather than a check applied to a global name. A student
 // cannot name another group's router at all, so there is no rule to get wrong.
+//
+// A device answers to its ID within the AS (what `twinet inspect` lists, e.g.
+// DCN_S1 for as3/DCN_S1) and to its name. The two differ for switches, whose
+// name is the bare switch name (S1) of their L2 domain. The ID is built under
+// the session's own AS, so it cannot reach another AS. A name shared by two
+// devices is refused rather than guessed.
 func (s *Server) resolve(sess Session, name string) (string, error) {
 	if sess.AS == 0 {
 		return "", fmt.Errorf("this session is not bound to an AS")
@@ -647,12 +653,26 @@ func (s *Server) resolve(sess Session, name string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("AS %d is not in this lab", sess.AS)
 	}
+	id := model.DeviceID(sess.AS, name)
 	for _, d := range as.Devices {
-		if strings.EqualFold(d.Name, name) {
+		if strings.EqualFold(d.ID, id) {
 			return d.ID, nil
 		}
 	}
-	return "", fmt.Errorf("AS %d has no device called %q", sess.AS, name)
+	var found []string
+	for _, d := range as.Devices {
+		if strings.EqualFold(d.Name, name) {
+			found = append(found, d.ID)
+		}
+	}
+	switch len(found) {
+	case 1:
+		return found[0], nil
+	case 0:
+		return "", fmt.Errorf("AS %d has no device called %q", sess.AS, name)
+	default:
+		return "", fmt.Errorf("AS %d has several devices called %q; use one of %s", sess.AS, name, strings.Join(found, ", "))
+	}
 }
 
 func (s *Server) devices(asn int) []*model.Device {
