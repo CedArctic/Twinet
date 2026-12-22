@@ -861,9 +861,7 @@ func (r *Renderer) switchCommands(d *model.Device) []deploy.Command {
 			}
 		}
 	}
-	if r.modeFor(d) == ModeSolve {
-		cmds = append(cmds, r.switchSolution(d, br)...)
-	}
+	cmds = append(cmds, r.switchVLANs(d)...)
 	// Prove the bridge exists and carries every port it was given. Without
 	// this the deployment reports success on a switch that silently forwards
 	// nothing, which presents at the routers as sessions that never establish.
@@ -958,11 +956,20 @@ func network6(cidr string) string {
 	return p.Masked().String()
 }
 
-// switchSolution applies the VLAN assignment a correct student would make.
-func (r *Renderer) switchSolution(d *model.Device, br string) []deploy.Command {
+// switchVLANs applies the VLAN assignment of a switch's ports: every port in
+// solve mode (the assignment a correct student would make), and only the
+// platform-owned ports otherwise. A staff-run AS owns its whole switch, so
+// leaving its ports untagged outside solve mode breaks its VLANs, and the
+// agent's semantic verification, which checks platform-owned ports in every
+// mode, refuses the commit. Student-owned ports stay untouched.
+func (r *Renderer) switchVLANs(d *model.Device) []deploy.Command {
+	solve := r.modeFor(d) == ModeSolve
 	var cmds []deploy.Command
 	for _, i := range d.Ifaces {
 		if i.Link == nil || i.Role == model.RoleOpenFlowControl {
+			continue
+		}
+		if !solve && i.Owner != model.OwnerPlatform {
 			continue
 		}
 		switch {
